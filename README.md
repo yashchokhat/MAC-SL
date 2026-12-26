@@ -7,7 +7,8 @@
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(ARM64)-111827?style=for-the-badge&amp;logo=apple&amp;logoColor=27A9FF" alt="macOS Apple Silicon ARM64" />
   <img src="https://img.shields.io/badge/Swift%205-SwiftUI%20%2B%20AppKit-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="Swift 5" />
   <img src="https://img.shields.io/badge/Rust%20Engine-Zero%20Dependencies-27A9FF?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=0B1320" alt="Rust Zero Dependencies" />
-  <img src="https://img.shields.io/badge/Linux%20Templates-33%20ARM64-10B981?style=for-the-badge&amp;logo=linux&amp;logoColor=white&amp;labelColor=0B1320" alt="33 ARM64 Linux Templates" />
+  <img src="https://img.shields.io/badge/Linux%20Templates-49%20ARM64-10B981?style=for-the-badge&amp;logo=linux&amp;logoColor=white&amp;labelColor=0B1320" alt="49 ARM64 Linux Templates" />
+  <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge&amp;labelColor=0B1320" alt="MIT License" />
 </p>
 
 <p align="center">
@@ -16,7 +17,7 @@
 
 <p align="center">
   <a href="#app-interface--visual-showcase">Interface</a> ·
-  <a href="#linux-os-catalog-12-families--33-templates">Linux Catalog</a> ·
+  <a href="#linux-os-catalog-15-families--49-templates">Linux Catalog</a> ·
   <a href="#features">Features</a> ·
   <a href="#agentic-ai-beta-testing">Agentic AI</a> ·
   <a href="#native-hypervisor-engine-msl-vz">Native VZ Engine</a> ·
@@ -32,7 +33,8 @@
 - [MAC-SL vs WSL 2](#mac-sl-vs-wsl-2)
 - [App Interface & Visual Showcase](#app-interface--visual-showcase)
 - [Features](#features)
-  - [Linux OS Catalog (12 Families · 33 Templates)](#linux-os-catalog-12-families--33-templates)
+  - [Linux OS Catalog (15 Families · 49 Templates)](#linux-os-catalog-15-families--49-templates)
+  - [GUI + CLI Linux Desktops & Detach Mode](#gui--cli-linux-desktop-workspace-xfce4-ubuntu--gnome--kde-plasma)
   - [VM Creation, Presets & Live Resource Editing](#vm-creation-presets--live-resource-editing)
   - [Built-in 60 FPS Multi-Tab Terminal](#built-in-60-fps-multi-tab-terminal)
   - [Hardened Remote OpenSSH Client](#hardened-remote-openssh-client)
@@ -71,7 +73,8 @@ Every part of MAC-SL is split cleanly across three tightly scoped layers:
 | **VM Isolation** | Dedicated VM per Linux machine | Single shared lightweight VM |
 | **Hypervisor** | Apple `Virtualization.framework` (`vz`) | Microsoft Hyper-V |
 | **Resource Limits** | Editable per machine (CPU, RAM, disk, Rosetta, KVM) | Global `.wslconfig` file |
-| **Linux Catalog** | **33 verified ARM64 templates** across 12 families | Microsoft Store distributions |
+| **Linux Catalog** | **49 verified ARM64 templates** across 15 families | Microsoft Store distributions |
+| **Desktop GUI** | **XFCE4, Ubuntu / GNOME & KDE Plasma** + Detach Mode & Full Screen | WSLg |
 | **Terminal & SSH** | Built-in 60 FPS multi-tab VT100 + hardened OpenSSH | External terminal client |
 | **x86_64 Emulation** | Optional native Apple Rosetta (`--rosetta`) | N/A |
 | **Nested Virtualization** | Optional KVM inside guest (M3 or newer) | Hardware-dependent |
@@ -83,7 +86,7 @@ Every part of MAC-SL is split cleanly across three tightly scoped layers:
 
 ### New Machine — OS Platform & Pre-Launch Customization
 
-Choose from **12 Linux families (33 ARM64 templates)** with a version picker, quick resource presets (`Light`, `Balanced`, `Developer`, `Pro`), fine-grained CPU/RAM/disk steppers, and Rosetta x86_64 / nested virtualization toggles before booting.
+Choose from **15 Linux families (49 ARM64 templates)** with a version picker, quick resource presets (`Light`, `Balanced`, `Developer`, `Pro`), fine-grained CPU/RAM/disk steppers, **CLI Only vs GUI + CLI** mode (XFCE4 / Ubuntu GNOME / KDE Plasma + optional Linux account), and Rosetta x86_64 / nested virtualization toggles before booting.
 
 <p align="center">
   <img src="docs/assets/app-os-platform.svg" alt="MAC-SL New Machine — OS Platform &amp; Pre-Launch Customization" width="100%" />
@@ -125,26 +128,29 @@ Monitor total live RAM, active vCPUs, and memory pressure from your macOS top ba
 
 ## Features
 
-### Linux OS Catalog (12 Families · 33 Templates)
+### Linux OS Catalog (15 Families · 49 Templates)
 
 Every Linux family appears once in **New machine** with a **Version** picker right above the grid. Template IDs are strictly synchronized between `Engine/src/main.rs` (`DISTROS`), `App/Model.swift` (`Distro.all`), and the bundled Lima YAML definitions — verified automatically on every build and CI run.
 
 | OS Family | Versions Included | Template IDs |
 |---|---|---|
-| **Ubuntu** | 26.10, 26.04 LTS, 25.10, 24.04 LTS, 22.04 LTS | `ubuntu-26.10`, `ubuntu-26.04`, `ubuntu-25.10`, `ubuntu-24.04`, `ubuntu-22.04` |
+| **Ubuntu** | 27.04 · Preview, 26.10, 26.04 LTS, 25.10, 25.04, 24.10, 24.04 LTS, 22.04 LTS, 20.04 LTS | `experimental/ubuntu-27.04`, `ubuntu-26.10`, `ubuntu-26.04`, `ubuntu-25.10`, `ubuntu-25.04`, `ubuntu-24.10`, `ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-20.04` |
 | **Debian** | 13 · Trixie, 12 · Bookworm, 11 · Bullseye, Sid · Unstable | `debian-13`, `debian-12`, `debian-11`, `experimental/debian-sid` |
-| **Fedora** | 45 · Cloud, 44 · Cloud, 43 · Cloud, Rawhide · Preview | `fedora-45`, `fedora-44`, `fedora-43`, `experimental/fedora-rawhide` |
-| **Alpine** | 3.25 · Minimal, 3.24 · Minimal | `alpine-3.25`, `alpine-3.24` |
+| **Fedora** | 45 · Cloud, 44 · Cloud, 43 · Cloud, 42 · Cloud, 41 · Cloud, Rawhide · Preview | `fedora-45`, `fedora-44`, `fedora-43`, `fedora-42`, `fedora-41`, `experimental/fedora-rawhide` |
+| **Alpine** | 3.25, 3.24, 3.23, 3.22, 3.21 · Minimal | `alpine-3.25`, `alpine-3.24`, `alpine-3.23`, `alpine-3.22`, `alpine-3.21` |
 | **Arch Linux** | Rolling | `archlinux` |
+| **Gentoo** | Rolling · Source | `experimental/gentoo` |
 | **Rocky Linux** | 10, 9, 8 | `rocky-10`, `rocky-9`, `rocky-8` |
-| **AlmaLinux** | 10, 9, 8 | `almalinux-10`, `almalinux-9`, `almalinux-8` |
+| **AlmaLinux** | Kitten 10 · Preview, 10, 9, 8 | `experimental/almalinux-kitten-10`, `almalinux-10`, `almalinux-9`, `almalinux-8` |
 | **Oracle Linux** | 10, 9, 8 | `oraclelinux-10`, `oraclelinux-9`, `oraclelinux-8` |
 | **CentOS** | Stream 10, Stream 9 | `centos-stream-10`, `centos-stream-9` |
 | **openSUSE** | Leap 16, Leap 15, Tumbleweed · Preview | `opensuse-leap-16`, `opensuse-leap-15`, `experimental/opensuse-tumbleweed` |
 | **Docker** | Rootless Engine, Rootful Engine | `docker`, `docker-rootful` |
+| **Podman** | Rootless Engine, Rootful Engine | `podman`, `podman-rootful` |
 | **K3s** | Lightweight Kubernetes | `k3s` |
+| **Kubernetes** | Full Cluster, k0s, RKE2 · Preview | `k8s`, `k0s`, `experimental/rke2` |
 
-> **Container Note:** `docker`, `docker-rootful`, and `k3s` automatically preserve `containerd` inside the guest; standard Linux OS templates disable it (`--containerd=none`) for maximum boot speed and minimal RAM usage. First boot requires internet access to fetch the upstream cloud image.
+> **Container Note:** `docker`, `docker-rootful`, `podman`, `podman-rootful`, `k3s`, `k8s`, `k0s`, and `experimental/rke2` automatically preserve `containerd` inside the guest; standard Linux OS templates disable it (`--containerd=none`) for maximum boot speed and minimal RAM usage. First boot requires internet access to fetch the upstream cloud image.
 
 ---
 
@@ -297,7 +303,7 @@ flowchart LR
     MSL -->|"Native VZ Ops"| VZ["msl-vz Runner\n(VZEFIBootLoader · hvc0 · vsock)"]
     LIMA --> APPLE["Apple Virtualization.framework"]
     VZ --> APPLE
-    APPLE --> LINUX["ARM64 Linux Guests\n(33 Templates)"]
+    APPLE --> LINUX["ARM64 Linux Guests\n(49 Templates)"]
 ```
 
 ---
@@ -308,7 +314,7 @@ All user data stays cleanly separated from the app bundle and source repository:
 
 | Path | Contents |
 |---|---|
-| `~/.mac-sl/<name>.spec` | TSV machine profile (`<template>\t<cpu>\t<ram>\t<disk>\t<rosetta>\t<nested>\t<mount>\t<shell>\t<ssh_port>\t<dns>`) |
+| `~/.mac-sl/<name>.spec` | TSV machine profile (`<template>\t<cpu>\t<ram>\t<disk>\t<rosetta>\t<nested>\t<mount>\t<shell>\t<ssh_port>\t<dns>\t<gui>\t<gui_port>\t<desktop>`) |
 | `~/.mac-sl/vms/<name>/` | Lima VM data, `lima.yaml`, virtual disk, `ha.pid`, and `ssh.config` (`LIMA_HOME`) |
 | `~/.mac-sl/vz/<name>/` | Native `msl-vz` directory (`config.json`, sparse `disk.raw`, `seed.iso`, `efi-vars.fd`, `machine-id`, `vz.pid`, `console.sock`) |
 | `~/Library/Caches/lima/download/by-url-sha256/` | Shared downloaded cloud image cache (`data`, `url`, `sha256.digest`) |
@@ -323,15 +329,16 @@ The bundled Rust CLI is located at `MAC-SL.app/Contents/Resources/runtime/bin/ms
 msl="$PWD/MAC-SL.app/Contents/Resources/runtime/bin/msl"
 
 # Catalog & diagnostics
-"$msl" catalog                                        # List all 33 verified ARM64 template IDs
+"$msl" catalog                                        # List all 49 verified ARM64 template IDs
 "$msl" list                                           # Fast <1ms VM listing with live status
 "$msl" stats <name>                                   # Live XNU PID, RSS bytes, CPU ns, threads
 "$msl" info                                           # Version, VM count, disk & cache byte totals
 "$msl" prune                                          # Safely clear shared image download cache
 
 # Lifecycle & resource management
-"$msl" create <name> <template> <cpu> <ram> <disk> [rosetta nested mount [shell ssh_port dns]]
-"$msl" edit <name> <cpu> <ram> <disk> <rosetta> <nested> <mount> [shell ssh_port dns]
+"$msl" create <name> <template> <cpu> <ram> <disk> [rosetta nested mount [shell ssh_port dns [gui [desktop]]]]
+"$msl" edit <name> <cpu> <ram> <disk> <rosetta> <nested> <mount> [shell ssh_port dns [gui [desktop]]]
+"$msl" desktop-setup <name> [xfce|gnome|kde] [user]   # Install & start auto-healing 60 FPS desktop (MACSL_GUI_PASS via env)
 "$msl" clone <old-name> <new-name>                    # Clone stopped VM into new instance
 "$msl" start <name>                                   # Boot VM via Apple VZ
 "$msl" stop <name>                                    # Cleanly save & stop VM
@@ -382,13 +389,16 @@ msl="$PWD/MAC-SL.app/Contents/Resources/runtime/bin/msl"
 cargo fmt --manifest-path Engine/Cargo.toml --check
 cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
 
-# 3. Run full isolated test suite (10 Rust unit tests + mock runtime + PTY + SSH + VZ Smoke tests)
+# 3. Run full isolated test suite (18 Rust unit tests + mock runtime + PTY + SSH + VZ Smoke tests)
 ./Tests/test.sh
 
 # 4. Probe native Apple Virtualization capabilities on this Mac
 ./MAC-SL.app/Contents/Resources/runtime/bin/msl vz-check
 
-# 5. Launch the app
+# 5. Package production DMG installer + SHA-256 checksum (dist/MAC-SL-0.5.0-arm64.dmg)
+./Scripts/package-dmg.sh
+
+# 6. Launch the app
 open MAC-SL.app
 ```
 
@@ -400,14 +410,20 @@ open MAC-SL.app
 ## Security Invariants & Limitations
 
 - **Strict Process Boundary** — The Swift app never executes `limactl` or `/usr/bin/ssh` directly; every call passes through `msl`.
-- **Zero Shell Evaluation** — All subprocesses receive explicit argument arrays validated against whitelists (`^[a-z][a-z0-9-]{0,23}$` names, 33 allowed templates, bounded CPU/RAM/disk ranges, validated DNS/IP/user/port SSH targets).
+- **Zero Shell Evaluation** — All subprocesses receive explicit argument arrays validated against whitelists (`^[a-z][a-z0-9-]{0,23}$` names, 49 allowed templates, bounded CPU/RAM/disk ranges, validated DNS/IP/user/port SSH targets).
 - **Symlink & State Guards** — `msl delete`, `msl edit`, `msl clone`, `msl reset`, and `msl prune` reject symlinks and verify stopped states before destructive operations.
 - **No Host Home Sharing by Default** — VMs launch with `--mount-none` for strong host filesystem isolation.
 - **Known Limitations**
-  - Upstream availability for all 33 cloud images depends on each distro's mirrors; Tumbleweed, Debian Sid, and Fedora Rawhide are experimental previews.
+  - Upstream availability for all 49 cloud images depends on each distro's mirrors; Tumbleweed, Debian Sid, Fedora Rawhide, Ubuntu 27.04, AlmaLinux Kitten 10, Gentoo, and RKE2 are experimental previews.
   - The built-in VT100 terminal handles common ANSI controls with 1,200-line scrollback; for complex full-screen TUI tools or true-color rendering, use **Copy shell command** in Terminal.app.
   - Local builds use ad-hoc signing (`codesign --sign -`). Public distribution requires Developer ID signing, license review, and notarization.
   - While the SwiftUI layer targets macOS 14+, the bundled Homebrew `limactl` runtime sets `LSMinimumSystemVersion` dynamically from `otool -l` during packaging.
+
+---
+
+## License
+
+MAC-SL is released under the [MIT License](LICENSE). Bundled third-party runtimes retain their own licenses inside `MAC-SL.app/Contents/Resources/runtime/`.
 
 ---
 

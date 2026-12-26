@@ -206,8 +206,12 @@ struct Setup: View {
   private let maxRAM = min(
     64, max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) * 3 / 4))
   var valid: Bool {
-    name.range(of: "^[a-z][a-z0-9-]{0,23}$", options: .regularExpression) != nil
-      && !store.machines.contains { $0.id == name }
+    let bytes = Array(name.utf8)
+    guard (1...24).contains(bytes.count), (97...122).contains(bytes[0]) else { return false }
+    guard bytes.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else {
+      return false
+    }
+    return !store.machines.contains { $0.id == name }
   }
   func suggest() {
     guard !edited else { return }

@@ -46,6 +46,22 @@ const DISTROS: &[&str] = &[
     "opensuse-leap-15",
     "experimental/opensuse-tumbleweed",
     "docker-rootful",
+    "podman",
+    "k8s",
+    "experimental/gentoo",
+    "podman-rootful",
+    "k0s",
+    "experimental/rke2",
+    "ubuntu-25.04",
+    "ubuntu-24.10",
+    "ubuntu-20.04",
+    "experimental/ubuntu-27.04",
+    "fedora-42",
+    "fedora-41",
+    "alpine-3.23",
+    "alpine-3.22",
+    "alpine-3.21",
+    "experimental/almalinux-kitten-10",
 ];
 const CATALOG_OUTPUT: &[u8] = b"\
 ubuntu-24.04\n\
@@ -80,7 +96,23 @@ oraclelinux-8\n\
 centos-stream-9\n\
 opensuse-leap-15\n\
 experimental/opensuse-tumbleweed\n\
-docker-rootful\n";
+docker-rootful\n\
+podman\n\
+k8s\n\
+experimental/gentoo\n\
+podman-rootful\n\
+k0s\n\
+experimental/rke2\n\
+ubuntu-25.04\n\
+ubuntu-24.10\n\
+ubuntu-20.04\n\
+experimental/ubuntu-27.04\n\
+fedora-42\n\
+fedora-41\n\
+alpine-3.23\n\
+alpine-3.22\n\
+alpine-3.21\n\
+experimental/almalinux-kitten-10\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
 const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
@@ -267,7 +299,17 @@ fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
         format!("--memory={}", a[3]),
         format!("--disk={}", a[4]),
     ];
-    if !matches!(a[1].as_str(), "docker" | "docker-rootful" | "k3s") {
+    if !matches!(
+        a[1].as_str(),
+        "docker"
+            | "docker-rootful"
+            | "podman"
+            | "podman-rootful"
+            | "k3s"
+            | "k8s"
+            | "k0s"
+            | "experimental/rke2"
+    ) {
         args.push("--containerd=none".into());
     }
     append_extra(&mut args, &extra, &a[0], home_dir);

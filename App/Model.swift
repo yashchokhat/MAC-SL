@@ -6,11 +6,12 @@ struct Distro: Identifiable, Hashable {
     var names = Set<String>()
     return all.filter { names.insert($0.name).inserted }
   }()
-  var versions: [Distro] {
-    Self.all.filter { $0.name == name }.sorted {
-      $0.version.localizedStandardCompare($1.version) == .orderedDescending
-    }
+  private static let versionsByFamily: [String: [Distro]] = Dictionary(
+    grouping: all, by: \.name
+  ).mapValues { items in
+    items.sorted { $0.version.localizedStandardCompare($1.version) == .orderedDescending }
   }
+  var versions: [Distro] { Self.versionsByFamily[name] ?? [self] }
   let id: String, name: String, version: String, mark: String
   init(_ id: String, _ name: String, _ version: String, _ mark: String) {
     self.id = id
@@ -52,6 +53,22 @@ struct Distro: Identifiable, Hashable {
     Distro("opensuse-leap-15", "openSUSE", "Leap 15", "lizard.fill"),
     Distro("experimental/opensuse-tumbleweed", "openSUSE", "Tumbleweed · Preview", "lizard.fill"),
     Distro("docker-rootful", "Docker", "Rootful Engine", "docker"),
+    Distro("podman", "Podman", "Rootless Engine", "cube.box.fill"),
+    Distro("k8s", "Kubernetes", "Full Cluster", "point.3.connected.trianglepath.dotted"),
+    Distro("experimental/gentoo", "Gentoo", "Rolling · Source", "g.circle.fill"),
+    Distro("podman-rootful", "Podman", "Rootful Engine", "cube.box.fill"),
+    Distro("k0s", "Kubernetes", "k0s · Zero-Friction", "point.3.connected.trianglepath.dotted"),
+    Distro("experimental/rke2", "Kubernetes", "RKE2 · Preview", "point.3.connected.trianglepath.dotted"),
+    Distro("ubuntu-25.04", "Ubuntu", "25.04", "ubuntu"),
+    Distro("ubuntu-24.10", "Ubuntu", "24.10", "ubuntu"),
+    Distro("ubuntu-20.04", "Ubuntu", "20.04 LTS", "ubuntu"),
+    Distro("experimental/ubuntu-27.04", "Ubuntu", "27.04 · Preview", "ubuntu"),
+    Distro("fedora-42", "Fedora", "42 · Cloud", "f"),
+    Distro("fedora-41", "Fedora", "41 · Cloud", "f"),
+    Distro("alpine-3.23", "Alpine", "3.23 · Minimal", "mountain.2.fill"),
+    Distro("alpine-3.22", "Alpine", "3.22 · Minimal", "mountain.2.fill"),
+    Distro("alpine-3.21", "Alpine", "3.21 · Minimal", "mountain.2.fill"),
+    Distro("experimental/almalinux-kitten-10", "AlmaLinux", "Kitten 10 · Preview", "seal.fill"),
   ]
 }
 enum GuestShell: String, CaseIterable, Hashable {
@@ -249,8 +266,10 @@ enum Engine {
     } catch { self.error = error.localizedDescription }
   }
   func select(_ name: String?) {
-    selected = name
-    if let name { UserDefaults.standard.set(name, forKey: "lastMachine") }
+    if selected != name {
+      selected = name
+      if let name { UserDefaults.standard.set(name, forKey: "lastMachine") }
+    }
     current = tabs.first { $0.machine == name }?.id
   }
   private func track(_ args: [String], env: [String: String] = [:]) async throws {

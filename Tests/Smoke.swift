@@ -2,7 +2,7 @@ import Foundation
 
 @main struct Smoke {
   @MainActor static func main() async throws {
-    precondition(Distro.families.count == 12 && Set(Distro.families.map(\.name)).count == 12)
+    precondition(Distro.families.count == 15 && Set(Distro.families.map(\.name)).count == 15)
     precondition(Set(Distro.families.flatMap(\.versions)) == Set(Distro.all))
     let timing = BenchSample(times: [1, 4, 2, 3])
     precondition(timing.speed == 400 && timing.median == 2.5 && timing.p95 == 4)
@@ -21,7 +21,7 @@ import Foundation
       precondition(data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
     }
     let options = try await Engine.run(["catalog"]).split(separator: "\n").map(String.init)
-    precondition(options == Distro.all.map(\.id) && Set(options).count == 33)
+    precondition(options == Distro.all.map(\.id) && Set(options).count == 49)
     let remote = SSHDestination("demo@192.0.2.1", port: "2222")!
     precondition(remote.arguments == ["ssh", "192.0.2.1", "demo", "2222"])
     precondition(SSHDestination("server.local", user: "alice")?.label == "alice@server.local")

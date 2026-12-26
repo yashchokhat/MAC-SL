@@ -100,7 +100,7 @@ struct Tour: View {
   static let pages = [
     (
       "Overview", "Linux on your Mac",
-      "Spin up native ARM64 Linux environments with a fast built-in terminal — no Docker Desktop or complex setup required."
+      "Spin up native ARM64 Linux environments with a full GUI + CLI desktop or fast terminal — no Docker Desktop or complex setup."
     ),
     (
       "Comparison", "MAC-SL vs WSL 2",
@@ -251,7 +251,7 @@ struct Tour: View {
             "Files, packages, and settings persist across reboots with editable CPU, RAM & disk.", s)
         }.fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 7 * s) {
-          ForEach(["Ubuntu", "Debian", "Fedora", "Arch", "Alpine", "Docker", "K3s"], id: \.self) {
+          ForEach(["Ubuntu", "Debian", "Fedora", "Arch", "Gentoo", "Podman", "K8s"], id: \.self) {
             name in
             Text(name)
               .font(.system(size: 11 * s, weight: .medium, design: .monospaced))
@@ -285,6 +285,7 @@ struct Tour: View {
           compareRow("Hypervisor", "Apple Virtualization", "Windows Hyper-V", s)
           compareRow("Resources", "Editable per machine", "Global .wslconfig", s)
           compareRow("Linux Catalog", "\(Distro.all.count) ARM64 templates", "Store packages", s)
+          compareRow("Desktop GUI", "XFCE4 / GNOME / KDE + Detach", "WSLg", s)
           compareRow("Terminal & SSH", "Built-in tabs + OpenSSH", "External client", s)
         }
         .padding(.horizontal, 18 * s).padding(.vertical, 16 * s)
@@ -307,11 +308,11 @@ struct Tour: View {
       VStack(spacing: 11 * s) {
         specRow(
           "macwindow", "SwiftUI + AppKit Desktop",
-          "60 FPS cached VT100 terminal, live image download telemetry, and native macOS controls.",
+          "Auto-healing 60 FPS GUI + CLI desktops, detachable windows, 60 FPS VT100 terminal, and native macOS controls.",
           "UI LAYER", s)
         specRow(
           "gearshape.2", "Zero-Dependency Rust Engine (msl)",
-          "Validates every argument, isolates Lima & OpenSSH, and manages VM storage and cache.",
+          "<1 ms fast-path, XNU telemetry, 4-way parallel SHA-256 downloads, and strict security validation.",
           "SECURITY", s)
         specRow(
           "cpu", "Lima + Apple Virtualization",
@@ -323,12 +324,12 @@ struct Tour: View {
       VStack(spacing: 11 * s) {
         HStack(spacing: 11 * s) {
           featureTile(
-            "rectangle.on.rectangle", "Multi-tab shells",
-            "Open parallel terminals in running VMs and switch instantly between active tabs.",
-            badge: "⌘T · ⌘1–9", s)
+            "macwindow.on.rectangle", "GUI + CLI & Detach Mode",
+            "Run XFCE4, GNOME, or KDE Plasma inline, full screen, or in a dedicated window with screenshots.",
+            badge: "⌃⌘F", s)
           featureTile(
             "server.rack", "Remote SSH tabs",
-            "Connect to remote Linux servers via hardened OpenSSH in the same window.",
+            "Connect to remote Linux servers via hardened OpenSSH alongside local VMs.",
             badge: "⇧⌘S", s)
         }.fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 11 * s) {

@@ -129,6 +129,11 @@ struct DesktopWebView: NSViewRepresentable {
   let onToast: (String) -> Void
 
   final class Coordinator: NSObject, WKNavigationDelegate {
+    static let snapshotDateFormatter: DateFormatter = {
+      let df = DateFormatter()
+      df.dateFormat = "yyyy-MM-dd-HHmmss"
+      return df
+    }()
     var lastToken = -1
     var lastSnapshot = 0
     var lastKeyID = 0
@@ -189,10 +194,9 @@ struct DesktopWebView: NSViewRepresentable {
           let rep = NSBitmapImageRep(data: tiff),
           let png = rep.representation(using: .png, properties: [:])
         else { return }
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd-HHmmss"
+        let stamp = Coordinator.snapshotDateFormatter.string(from: Date())
         let dest = FileManager.default.homeDirectoryForCurrentUser
-          .appendingPathComponent("Desktop/MAC-SL-\(name)-\(df.string(from: Date())).png")
+          .appendingPathComponent("Desktop/MAC-SL-\(name)-\(stamp).png")
         try? png.write(to: dest)
         Task { @MainActor in
           coord.onToast("Saved screenshot to Desktop")
@@ -256,6 +260,13 @@ struct LinuxDisplayPane: View {
     }
   }
 
+  private static let probeSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 1.5
+    config.timeoutIntervalForResource = 1.5
+    return URLSession(configuration: config)
+  }()
+
   func probe() async {
     let candidates = ["/vnc.html", "/vnc_lite.html", "/"]
     for path in candidates {
@@ -263,7 +274,7 @@ struct LinuxDisplayPane: View {
       var req = URLRequest(url: url, timeoutInterval: 1.5)
       req.httpMethod = "HEAD"
       do {
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await Self.probeSession.data(for: req)
         if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
           let wasReady = ready
           entryPath = path

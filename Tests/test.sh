@@ -85,7 +85,7 @@ HOME="$temp" "$dir/msl" daemon &
 dpid=$!
 for _ in $(seq 1 30); do [[ -S "$temp/.mac-sl/msl.sock" ]] && break; sleep 0.05; done
 test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
-test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "33"
+test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "49"
 test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
 wait "$dpid"
 swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
