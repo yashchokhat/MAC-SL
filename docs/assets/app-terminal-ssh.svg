@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="MAC-SL Multi-Tab 60 FPS Terminal &amp; Hardened SSH Workspace">
+  <defs>
+    <radialGradient id="termGlow" cx="12%" cy="6%" r="55%">
+      <stop offset="0%" stop-color="#27A9FF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#27A9FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- App Window Frame -->
+  <rect width="1160" height="660" rx="20" fill="#000000" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <rect width="1160" height="660" rx="20" fill="url(#termGlow)"/>
+
+  <!-- macOS Traffic Lights -->
+  <circle cx="24" cy="20" r="5.5" fill="#FF5F57"/>
+  <circle cx="42" cy="20" r="5.5" fill="#FEBC2E"/>
+  <circle cx="60" cy="20" r="5.5" fill="#28C840"/>
+
+  <!-- Left Sidebar -->
+  <g transform="translate(14, 38)">
+    <rect width="216" height="608" rx="22" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+    <g transform="translate(52, 20)">
+      <rect x="0" y="0" width="112" height="44" rx="10" fill="#0C1522" stroke="#27A9FF" stroke-width="2.4"/>
+      <text x="56" y="30" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="22" font-weight="900">
+        <tspan fill="#FFFFFF">MAC-</tspan><tspan fill="#27A9FF">SL</tspan>
+      </text>
+      <rect x="9" y="48" width="94" height="10" rx="5" fill="#162436" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <rect x="18" y="62" width="76" height="9" rx="4.5" fill="#1E3048" stroke="#27A9FF" stroke-opacity="0.2" stroke-width="0.8"/>
+    </g>
+    <g transform="translate(14, 114)">
+      <rect width="188" height="38" rx="10" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+      <text x="14" y="24" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">+  New machine</text>
+      <text x="174" y="23" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⌘N</text>
+    </g>
+    <g transform="translate(14, 160)">
+      <rect width="188" height="36" rx="10" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.8"/>
+      <text x="14" y="23" font-family="-apple-system, sans-serif" font-size="13" font-weight="500" fill="#FFFFFF">
+        <tspan fill="#27A9FF">▤</tspan>  Connect SSH
+      </text>
+      <text x="174" y="22" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⇧⌘S</text>
+    </g>
+    <text x="20" y="224" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#94A3B8" letter-spacing="1.4">MACHINES</text>
+    <!-- Active VM -->
+    <g transform="translate(14, 236)">
+      <rect width="188" height="52" rx="12" fill="#27A9FF" fill-opacity="0.13" stroke="#27A9FF" stroke-opacity="0.9" stroke-width="1.2"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <circle cx="24" cy="26" r="6" fill="none" stroke="#27A9FF" stroke-width="2"/>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">ubuntu-dev</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#9FB3C8">Ubuntu 24.04 LTS</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+    <g transform="translate(14, 296)">
+      <rect width="188" height="52" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.8"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <text x="24" y="31" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">ƒ</text>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">fedora-lab</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Fedora 45 · Cloud</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+    <line x1="16" y1="484" x2="200" y2="484" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <g transform="translate(22, 512)" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">
+      <text x="0" y="0">◎  Benchmark</text>
+      <text x="0" y="34">⚙  Settings</text>
+      <text x="0" y="68">ⓘ  About MAC-SL</text>
+    </g>
+  </g>
+
+  <!-- Right Workspace Area -->
+  <g transform="translate(250, 22)">
+    <!-- Top TabStrip -->
+    <g>
+      <rect width="890" height="48" rx="18" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+
+      <!-- Tab 1: Active Local VM -->
+      <rect x="10" y="8" width="174" height="32" rx="11" fill="#27A9FF" fill-opacity="0.15" stroke="#27A9FF" stroke-opacity="0.92" stroke-width="1.2"/>
+      <text x="24" y="28" font-family="'SF Mono', monospace" font-size="12" font-weight="700" fill="#27A9FF">&gt;_</text>
+      <text x="46" y="28" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#27A9FF">ubuntu-dev · 1</text>
+      <text x="168" y="28" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#27A9FF">×</text>
+
+      <!-- Tab 2: Local VM -->
+      <rect x="192" y="8" width="166" height="32" rx="11" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.8"/>
+      <text x="206" y="28" font-family="'SF Mono', monospace" font-size="12" fill="#94A3B8">&gt;_</text>
+      <text x="228" y="28" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#9FB3C8">fedora-lab · 2</text>
+      <text x="342" y="28" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">×</text>
+
+      <!-- Tab 3: Remote SSH -->
+      <rect x="366" y="8" width="198" height="32" rx="11" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.8"/>
+      <text x="380" y="28" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">▤</text>
+      <text x="399" y="28" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#9FB3C8">dev@prod.local · 3</text>
+      <text x="548" y="28" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">×</text>
+
+      <!-- Plus button -->
+      <text x="866" y="30" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="19" fill="#CBD5E1">+</text>
+    </g>
+
+    <!-- Machine Header -->
+    <g transform="translate(2, 66)">
+      <circle cx="18" cy="18" r="18" fill="#FFFFFF" fill-opacity="0.08"/>
+      <circle cx="18" cy="18" r="8" fill="none" stroke="#FFFFFF" stroke-width="2.4"/>
+      <text x="48" y="16" font-family="-apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">ubuntu-dev</text>
+      <text x="48" y="32" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">Ubuntu 24.04 LTS  ·  Direct OpenSSH fast-path (~40 ms)</text>
+
+      <rect x="614" y="2" width="104" height="32" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="666" y="22" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">Overview</text>
+
+      <rect x="728" y="2" width="114" height="32" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="785" y="22" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">Save &amp; Stop</text>
+
+      <rect x="852" y="2" width="34" height="32" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="869" y="22" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="15" fill="#FFFFFF">⋯</text>
+    </g>
+
+    <!-- TerminalPane (60 FPS VT100 Emulator) -->
+    <g transform="translate(2, 118)">
+      <rect width="886" height="462" rx="15" fill="#05080D" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="0.9"/>
+
+      <g font-family="'SF Mono', ui-monospace, Menlo, Monaco, Consolas, monospace" font-size="14" fill="#E6F1FF">
+        <text x="24" y="42"><tspan fill="#27A9FF" font-weight="700">macsl@ubuntu-dev</tspan><tspan fill="#94A3B8">:</tspan><tspan fill="#FFFFFF">~</tspan><tspan fill="#27A9FF">$ </tspan>uname -srm</text>
+        <text x="24" y="68" fill="#CBD5E1">Linux 6.12.0-generic aarch64</text>
+
+        <text x="24" y="108"><tspan fill="#27A9FF" font-weight="700">macsl@ubuntu-dev</tspan><tspan fill="#94A3B8">:</tspan><tspan fill="#FFFFFF">~</tspan><tspan fill="#27A9FF">$ </tspan>nproc &amp;&amp; free -h | head -n 2</text>
+        <text x="24" y="134" fill="#CBD5E1">4</text>
+        <text x="24" y="158" fill="#94A3B8">               total        used        free      shared  buff/cache   available</text>
+        <text x="24" y="182" fill="#CBD5E1">Mem:           3.8Gi       624Mi       2.6Gi       4.0Mi       792Mi       3.2Gi</text>
+
+        <text x="24" y="222"><tspan fill="#27A9FF" font-weight="700">macsl@ubuntu-dev</tspan><tspan fill="#94A3B8">:</tspan><tspan fill="#FFFFFF">~</tspan><tspan fill="#27A9FF">$ </tspan>docker run --rm hello-world</text>
+        <text x="24" y="248" fill="#27A9FF">Hello from Docker on Apple Silicon (ARM64)!</text>
+        <text x="24" y="272" fill="#94A3B8">This message shows that your installation appears to be working correctly.</text>
+
+        <text x="24" y="312"><tspan fill="#27A9FF" font-weight="700">macsl@ubuntu-dev</tspan><tspan fill="#94A3B8">:</tspan><tspan fill="#FFFFFF">~</tspan><tspan fill="#27A9FF">$ </tspan>ls -la ~/projects</text>
+        <text x="24" y="338" fill="#CBD5E1">drwxr-xr-x 4 macsl macsl 4096 Dec 27 02:35 <tspan fill="#27A9FF" font-weight="700">api-server</tspan></text>
+        <text x="24" y="362" fill="#CBD5E1">drwxr-xr-x 3 macsl macsl 4096 Dec 27 02:38 <tspan fill="#27A9FF" font-weight="700">rust-cli</tspan></text>
+
+        <text x="24" y="404"><tspan fill="#27A9FF" font-weight="700">macsl@ubuntu-dev</tspan><tspan fill="#94A3B8">:</tspan><tspan fill="#FFFFFF">~</tspan><tspan fill="#27A9FF">$ </tspan></text>
+        <!-- Neon-cyan block cursor -->
+        <rect x="200" y="390" width="9" height="18" rx="1.5" fill="#27A9FF"/>
+      </g>
+    </g>
+
+    <!-- Bottom Terminal Status Bar -->
+    <g transform="translate(6, 602)" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5">
+      <text x="0" y="0" fill="#27A9FF" font-weight="700">ARM64</text>
+      <text x="880" y="0" text-anchor="end" fill="#94A3B8">4 vCPU   /   4 GiB RAM   /   48 GiB disk</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,300 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 680" width="1160" height="680" role="img" aria-label="MAC-SL New Machine &amp; OS Platform Selector">
+  <defs>
+    <radialGradient id="topGlow" cx="12%" cy="6%" r="55%">
+      <stop offset="0%" stop-color="#27A9FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#27A9FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="primaryBtn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#27A9FF"/>
+      <stop offset="100%" stop-color="#1E96EA"/>
+    </linearGradient>
+    <filter id="btnGlow" x="-20%" y="-40%" width="140%" height="180%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#27A9FF" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <!-- App Window Frame -->
+  <rect width="1160" height="680" rx="20" fill="#000000" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <rect width="1160" height="680" rx="20" fill="url(#topGlow)"/>
+
+  <!-- macOS Traffic Lights -->
+  <circle cx="24" cy="20" r="5.5" fill="#FF5F57"/>
+  <circle cx="42" cy="20" r="5.5" fill="#FEBC2E"/>
+  <circle cx="60" cy="20" r="5.5" fill="#28C840"/>
+
+  <!-- Left Floating Sidebar (216px wide) -->
+  <g transform="translate(14, 38)">
+    <rect width="216" height="628" rx="22" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+
+    <!-- Centered Vector BrandLogo -->
+    <g transform="translate(52, 20)">
+      <rect x="0" y="0" width="112" height="44" rx="10" fill="#0C1522" stroke="#27A9FF" stroke-width="2.4"/>
+      <text x="56" y="30" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Rounded', sans-serif" font-size="22" font-weight="900">
+        <tspan fill="#FFFFFF">MAC-</tspan><tspan fill="#27A9FF">SL</tspan>
+      </text>
+      <rect x="9" y="48" width="94" height="10" rx="5" fill="#162436" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <rect x="18" y="62" width="76" height="9" rx="4.5" fill="#1E3048" stroke="#27A9FF" stroke-opacity="0.2" stroke-width="0.8"/>
+    </g>
+
+    <!-- New Machine (active) -->
+    <g transform="translate(14, 114)">
+      <rect width="188" height="38" rx="10" fill="#27A9FF" fill-opacity="0.13" stroke="#27A9FF" stroke-opacity="0.72" stroke-width="1"/>
+      <text x="14" y="24" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">+  New machine</text>
+      <text x="174" y="23" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⌘N</text>
+    </g>
+
+    <!-- Connect SSH -->
+    <g transform="translate(14, 160)">
+      <rect width="188" height="36" rx="10" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="14" y="23" font-family="-apple-system, sans-serif" font-size="13" font-weight="500" fill="#FFFFFF">
+        <tspan fill="#27A9FF">▤</tspan>  Connect SSH
+      </text>
+      <text x="174" y="22" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⇧⌘S</text>
+    </g>
+
+    <!-- Machines Section -->
+    <text x="20" y="224" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#94A3B8" letter-spacing="1.4">MACHINES</text>
+    <text x="196" y="224" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">↻</text>
+
+    <!-- VM Item 1 -->
+    <g transform="translate(14, 236)">
+      <rect width="188" height="52" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.8"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <circle cx="24" cy="26" r="6" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">ubuntu-dev</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Ubuntu 24.04 LTS</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+
+    <!-- VM Item 2 -->
+    <g transform="translate(14, 296)">
+      <rect width="188" height="52" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.8"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <text x="24" y="31" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">ƒ</text>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">fedora-lab</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Fedora 45 · Cloud</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+
+    <!-- VM Item 3 -->
+    <g transform="translate(14, 356)">
+      <rect width="188" height="52" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.8"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <polygon points="24,18 30,31 18,31" fill="#E2E8F0"/>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">arch-box</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Arch Linux Rolling</text>
+      <circle cx="172" cy="26" r="3.5" fill="#FFFFFF" fill-opacity="0.3"/>
+    </g>
+
+    <!-- Bottom Links -->
+    <line x1="16" y1="504" x2="200" y2="504" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <g transform="translate(22, 530)" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">
+      <text x="0" y="0">◎  Benchmark</text>
+      <text x="0" y="34">⚙  Settings</text>
+      <text x="0" y="68">ⓘ  About MAC-SL</text>
+    </g>
+  </g>
+
+  <!-- Main Setup Content Area -->
+  <g transform="translate(264, 36)">
+    <!-- Page Header -->
+    <text x="0" y="30" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="27" font-weight="700" fill="#FFFFFF">New machine</text>
+    <g transform="translate(778, 10)">
+      <rect width="84" height="26" rx="8" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="42" y="17" text-anchor="middle" font-family="'SF Mono', monospace" font-size="11.5" fill="#9FB3C8">ARM64</text>
+    </g>
+
+    <!-- Operating System Header + Version Picker -->
+    <text x="0" y="68" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">OPERATING SYSTEM  ·  12 FAMILIES  ·  33 TEMPLATES</text>
+    <g transform="translate(656, 50)">
+      <text x="0" y="18" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">Version</text>
+      <rect x="52" y="0" width="154" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.06" stroke="#27A9FF" stroke-opacity="0.45" stroke-width="0.9"/>
+      <text x="64" y="18" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">24.04 LTS</text>
+      <text x="190" y="18" text-anchor="end" font-family="-apple-system, sans-serif" font-size="11" fill="#27A9FF">⌄</text>
+    </g>
+
+    <!-- 3x4 Grid of All 12 Linux OS Families -->
+    <!-- Row 1 -->
+    <g transform="translate(0, 88)">
+      <!-- Ubuntu (SELECTED) -->
+      <g>
+        <rect width="278" height="58" rx="12" fill="#27A9FF" fill-opacity="0.13" stroke="#27A9FF" stroke-width="1.4"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.09"/>
+        <circle cx="30" cy="29" r="7.5" fill="none" stroke="#27A9FF" stroke-width="2.2"/>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Ubuntu</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#9FB3C8">5 versions</text>
+        <circle cx="256" cy="29" r="8" fill="#27A9FF"/>
+        <path d="M252.5 29 L255 31.5 L260 26.5" stroke="#000000" stroke-width="2" fill="none" stroke-linecap="round"/>
+      </g>
+      <!-- Debian -->
+      <g transform="translate(292, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">@</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Debian</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">4 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <!-- Fedora -->
+      <g transform="translate(584, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="35" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">ƒ</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Fedora</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">4 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+    </g>
+
+    <!-- Row 2 -->
+    <g transform="translate(0, 156)">
+      <g>
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="14" fill="#FFFFFF">▲▲</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Alpine</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">2 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(292, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <polygon points="30,19 38,36 22,36" fill="#FFFFFF"/>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Arch Linux</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">Rolling</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(584, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="14" fill="#FFFFFF">⛰</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Rocky Linux</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">3 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+    </g>
+
+    <!-- Row 3 -->
+    <g transform="translate(0, 224)">
+      <g>
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="15" fill="#FFFFFF">✦</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">AlmaLinux</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">3 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(292, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="14" fill="#FFFFFF">◈</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">openSUSE</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">3 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(584, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <text x="30" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="15" fill="#FFFFFF">⊞</text>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">CentOS</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">2 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+    </g>
+
+    <!-- Row 4 -->
+    <g transform="translate(0, 292)">
+      <g>
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <circle cx="30" cy="29" r="8" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+        <circle cx="30" cy="29" r="3" fill="#FFFFFF"/>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Oracle Linux</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">3 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(292, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <rect x="22" y="22" width="16" height="14" rx="3" fill="#FFFFFF"/>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">Docker</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">2 versions</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+      <g transform="translate(584, 0)">
+        <rect width="278" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <circle cx="30" cy="29" r="16" fill="#FFFFFF" fill-opacity="0.07"/>
+        <polygon points="30,19 39,24 39,34 30,39 21,34 21,24" fill="#FFFFFF"/>
+        <text x="56" y="25" font-family="-apple-system, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">K3s</text>
+        <text x="56" y="42" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">Lightweight K8s</text>
+        <circle cx="256" cy="29" r="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+      </g>
+    </g>
+
+    <!-- Machine Name -->
+    <g transform="translate(0, 370)">
+      <text x="0" y="0" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">MACHINE NAME</text>
+      <rect y="10" width="862" height="38" rx="10" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+      <text x="16" y="34" font-family="'SF Mono', monospace" font-size="13.5" fill="#FFFFFF">dev-ubuntu</text>
+    </g>
+
+    <!-- Resources & Presets -->
+    <g transform="translate(0, 442)">
+      <text x="0" y="0" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">RESOURCES</text>
+      <!-- Presets -->
+      <g transform="translate(566, -15)" font-family="-apple-system, sans-serif" font-size="12" font-weight="600">
+        <text x="20" y="16" text-anchor="middle" fill="#94A3B8">Light</text>
+        <text x="86" y="16" text-anchor="middle" fill="#94A3B8">Balanced</text>
+        <rect x="132" y="0" width="86" height="25" rx="7" fill="#27A9FF" fill-opacity="0.16"/>
+        <text x="175" y="16" text-anchor="middle" fill="#27A9FF">Developer</text>
+        <text x="254" y="16" text-anchor="middle" fill="#94A3B8">Pro</text>
+      </g>
+      <!-- 3 Steppers -->
+      <g transform="translate(0, 14)">
+        <rect width="278" height="58" rx="13" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+        <text x="16" y="21" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">CPU</text>
+        <text x="16" y="44" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#FFFFFF">4 cores</text>
+        <rect x="234" y="16" width="28" height="28" rx="7" fill="#FFFFFF" fill-opacity="0.08"/>
+        <text x="248" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" fill="#FFFFFF">⇕</text>
+
+        <rect x="292" y="0" width="278" height="58" rx="13" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+        <text x="308" y="21" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">Memory</text>
+        <text x="308" y="44" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#FFFFFF">4 GiB</text>
+        <rect x="526" y="16" width="28" height="28" rx="7" fill="#FFFFFF" fill-opacity="0.08"/>
+        <text x="540" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" fill="#FFFFFF">⇕</text>
+
+        <rect x="584" y="0" width="278" height="58" rx="13" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+        <text x="600" y="21" font-family="-apple-system, sans-serif" font-size="11.5" fill="#94A3B8">Disk limit</text>
+        <text x="600" y="44" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#FFFFFF">48 GiB</text>
+        <rect x="818" y="16" width="28" height="28" rx="7" fill="#FFFFFF" fill-opacity="0.08"/>
+        <text x="832" y="34" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" fill="#FFFFFF">⇕</text>
+      </g>
+    </g>
+
+    <!-- Virtualization Toggles -->
+    <g transform="translate(0, 534)">
+      <text x="0" y="0" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">VIRTUALIZATION</text>
+      <g transform="translate(0, 10)">
+        <rect width="424" height="46" rx="11" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <text x="16" y="21" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">Rosetta x86_64</text>
+        <text x="16" y="37" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Run Intel Linux binaries on Apple Silicon</text>
+        <rect x="370" y="12" width="40" height="22" rx="11" fill="#27A9FF"/>
+        <circle cx="399" cy="23" r="8.5" fill="#FFFFFF"/>
+
+        <rect x="438" y="0" width="424" height="46" rx="11" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.9"/>
+        <text x="454" y="21" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">Nested virtualization</text>
+        <text x="454" y="37" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Enable KVM inside Linux (M3 or newer)</text>
+        <rect x="808" y="12" width="40" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.18"/>
+        <circle cx="819" cy="23" r="8.5" fill="#FFFFFF"/>
+      </g>
+    </g>
+
+    <!-- Bottom Launch Bar -->
+    <line x1="-18" y1="600" x2="880" y2="600" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <text x="0" y="626" font-family="-apple-system, sans-serif" font-size="12.5" fill="#9FB3C8">↓  Ubuntu 24.04 LTS  ·  dev-ubuntu  ·  4-way parallel SHA-256 prefetch</text>
+    <g transform="translate(716, 608)" filter="url(#btnGlow)">
+      <rect width="146" height="36" rx="10" fill="url(#primaryBtn)"/>
+      <text x="73" y="23" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#000000">▶  Start Linux</text>
+    </g>
+  </g>
+</svg>

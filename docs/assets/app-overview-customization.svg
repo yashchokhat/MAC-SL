@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="MAC-SL Machine Overview, Resource Customization &amp; Live Telemetry">
+  <defs>
+    <radialGradient id="ovGlow" cx="12%" cy="6%" r="55%">
+      <stop offset="0%" stop-color="#27A9FF" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#27A9FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="heroCard" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#27A9FF" stop-opacity="0.07"/>
+    </linearGradient>
+    <radialGradient id="orbGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#27A9FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#27A9FF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="sheetShadow" x="-15%" y="-15%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000000" flood-opacity="0.82"/>
+    </filter>
+  </defs>
+
+  <!-- App Window Frame -->
+  <rect width="1160" height="660" rx="20" fill="#000000" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <rect width="1160" height="660" rx="20" fill="url(#ovGlow)"/>
+
+  <!-- macOS Traffic Lights -->
+  <circle cx="24" cy="20" r="5.5" fill="#FF5F57"/>
+  <circle cx="42" cy="20" r="5.5" fill="#FEBC2E"/>
+  <circle cx="60" cy="20" r="5.5" fill="#28C840"/>
+
+  <!-- Left Sidebar -->
+  <g transform="translate(14, 38)">
+    <rect width="216" height="608" rx="22" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+    <g transform="translate(52, 20)">
+      <rect x="0" y="0" width="112" height="44" rx="10" fill="#0C1522" stroke="#27A9FF" stroke-width="2.4"/>
+      <text x="56" y="30" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="22" font-weight="900">
+        <tspan fill="#FFFFFF">MAC-</tspan><tspan fill="#27A9FF">SL</tspan>
+      </text>
+      <rect x="9" y="48" width="94" height="10" rx="5" fill="#162436" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <rect x="18" y="62" width="76" height="9" rx="4.5" fill="#1E3048" stroke="#27A9FF" stroke-opacity="0.2" stroke-width="0.8"/>
+    </g>
+    <g transform="translate(14, 114)">
+      <rect width="188" height="38" rx="10" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+      <text x="14" y="24" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">+  New machine</text>
+      <text x="174" y="23" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⌘N</text>
+    </g>
+    <g transform="translate(14, 160)">
+      <rect width="188" height="36" rx="10" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="0.8"/>
+      <text x="14" y="23" font-family="-apple-system, sans-serif" font-size="13" font-weight="500" fill="#FFFFFF">
+        <tspan fill="#27A9FF">▤</tspan>  Connect SSH
+      </text>
+      <text x="174" y="22" text-anchor="end" font-family="'SF Mono', monospace" font-size="10.5" fill="#94A3B8">⇧⌘S</text>
+    </g>
+    <text x="20" y="224" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#94A3B8" letter-spacing="1.4">MACHINES</text>
+    <!-- Active VM -->
+    <g transform="translate(14, 236)">
+      <rect width="188" height="52" rx="12" fill="#27A9FF" fill-opacity="0.13" stroke="#27A9FF" stroke-opacity="0.9" stroke-width="1.2"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <circle cx="24" cy="26" r="6" fill="none" stroke="#27A9FF" stroke-width="2"/>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">ubuntu-dev</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#9FB3C8">Ubuntu 24.04 LTS</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+    <g transform="translate(14, 296)">
+      <rect width="188" height="52" rx="12" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.8"/>
+      <circle cx="24" cy="26" r="13" fill="#FFFFFF" fill-opacity="0.08"/>
+      <text x="24" y="31" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">ƒ</text>
+      <text x="45" y="22" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">fedora-lab</text>
+      <text x="45" y="38" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Fedora 45 · Cloud</text>
+      <circle cx="172" cy="26" r="3.5" fill="#27A9FF"/>
+    </g>
+    <line x1="16" y1="484" x2="200" y2="484" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <g transform="translate(22, 512)" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">
+      <text x="0" y="0">◎  Benchmark</text>
+      <text x="0" y="34">⚙  Settings</text>
+      <text x="0" y="68">ⓘ  About MAC-SL</text>
+    </g>
+  </g>
+
+  <!-- Main Overview Pane -->
+  <g transform="translate(264, 48)">
+    <text x="0" y="14" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">MACHINE OVERVIEW</text>
+    <rect x="826" y="-4" width="36" height="30" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.9"/>
+    <text x="844" y="15" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" fill="#FFFFFF">⋯</text>
+
+    <!-- Hero Card -->
+    <g transform="translate(0, 34)">
+      <rect width="862" height="226" rx="18" fill="url(#heroCard)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+      <circle cx="34" cy="48" r="4" fill="#27A9FF"/>
+      <text x="46" y="52" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#27A9FF">Running</text>
+      <text x="30" y="96" font-family="-apple-system, sans-serif" font-size="38" font-weight="700" fill="#FFFFFF">ubuntu-dev</text>
+      <text x="30" y="124" font-family="-apple-system, sans-serif" font-size="14.5" fill="#9FB3C8">Ubuntu 24.04 LTS  ·  ARM64  ·  Apple VZ</text>
+      <rect x="30" y="150" width="154" height="40" rx="11" fill="#27A9FF"/>
+      <text x="107" y="175" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#000000">&gt;_  Open terminal</text>
+
+      <!-- Orbital Distro Emblem -->
+      <g transform="translate(700, 113)">
+        <circle r="86" fill="url(#orbGlow)"/>
+        <circle r="76" fill="none" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="1.3" stroke-dasharray="6 6"/>
+        <circle r="44" fill="#27A9FF" fill-opacity="0.12" stroke="#27A9FF" stroke-opacity="0.45" stroke-width="1.2"/>
+        <circle r="21" fill="none" stroke="#27A9FF" stroke-width="5"/>
+        <circle cx="-21" cy="0" r="6.5" fill="#27A9FF" stroke="#08121E" stroke-width="2.5"/>
+        <circle cx="10.5" cy="-18.2" r="6.5" fill="#27A9FF" stroke="#08121E" stroke-width="2.5"/>
+        <circle cx="10.5" cy="18.2" r="6.5" fill="#27A9FF" stroke="#08121E" stroke-width="2.5"/>
+      </g>
+    </g>
+
+    <!-- Allocated Resources & Options Header -->
+    <g transform="translate(0, 290)">
+      <text x="0" y="16" font-family="'SF Mono', monospace" font-size="10.5" font-weight="700" fill="#94A3B8" letter-spacing="1.4">ALLOCATED RESOURCES &amp; OPTIONS</text>
+      <rect x="720" y="-6" width="142" height="34" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#27A9FF" stroke-opacity="0.45" stroke-width="0.9"/>
+      <text x="791" y="16" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">Edit resources</text>
+    </g>
+
+    <!-- 3-Column Metrics Bar -->
+    <g transform="translate(0, 326)">
+      <rect width="862" height="86" rx="14" fill="#FFFFFF" fill-opacity="0.042" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+      <line x1="287" y1="22" x2="287" y2="64" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+      <line x1="574" y1="22" x2="574" y2="64" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+
+      <text x="26" y="34" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">CPU</text>
+      <text x="26" y="64" font-family="-apple-system, sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">4 vCPU</text>
+
+      <text x="313" y="34" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">Memory</text>
+      <text x="313" y="64" font-family="-apple-system, sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">4 GiB</text>
+
+      <text x="600" y="34" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">Disk limit</text>
+      <text x="600" y="64" font-family="-apple-system, sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">48 GiB</text>
+    </g>
+
+    <!-- Live XNU Kernel Telemetry & Option Pills -->
+    <g transform="translate(0, 430)" font-family="-apple-system, sans-serif" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="118" height="32" rx="9" fill="#27A9FF" fill-opacity="0.10" stroke="#27A9FF" stroke-opacity="0.35" stroke-width="0.8"/>
+      <text x="59" y="20" text-anchor="middle" fill="#27A9FF">Rosetta: On</text>
+
+      <rect x="128" y="0" width="136" height="32" rx="9" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="196" y="20" text-anchor="middle" fill="#94A3B8">Nested Virt: Off</text>
+
+      <rect x="274" y="0" width="150" height="32" rx="9" fill="#27A9FF" fill-opacity="0.10" stroke="#27A9FF" stroke-opacity="0.35" stroke-width="0.8"/>
+      <text x="349" y="20" text-anchor="middle" fill="#27A9FF">Live RAM: 1.12 GB</text>
+
+      <rect x="434" y="0" width="168" height="32" rx="9" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="518" y="20" text-anchor="middle" fill="#9FB3C8">PID 4821 · 18 threads</text>
+    </g>
+
+    <!-- Bottom Action Row -->
+    <g transform="translate(0, 490)" font-family="-apple-system, sans-serif" font-size="13" font-weight="600">
+      <rect x="0" y="0" width="128" height="36" rx="9" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="64" y="22" text-anchor="middle" fill="#FFFFFF">■  Save &amp; Stop</text>
+
+      <rect x="138" y="0" width="102" height="36" rx="9" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="189" y="22" text-anchor="middle" fill="#FFFFFF">↻  Restart</text>
+
+      <rect x="652" y="0" width="96" height="36" rx="9" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="700" y="22" text-anchor="middle" fill="#FFFFFF">↺  Reset…</text>
+
+      <rect x="758" y="0" width="104" height="36" rx="9" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+      <text x="810" y="22" text-anchor="middle" fill="#CBD5E1">Delete…</text>
+    </g>
+  </g>
+
+  <!-- Overlaid Edit Resources Sheet Showcase (right side) -->
+  <g transform="translate(592, 134)" filter="url(#sheetShadow)">
+    <rect width="530" height="432" rx="18" fill="#060B12" stroke="#27A9FF" stroke-opacity="0.48" stroke-width="1.3"/>
+
+    <text x="26" y="34" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#27A9FF" letter-spacing="1.4">EDIT MACHINE SETTINGS</text>
+    <text x="26" y="60" font-family="-apple-system, sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">ubuntu-dev</text>
+    <rect x="444" y="26" width="60" height="24" rx="12" fill="#27A9FF" fill-opacity="0.14"/>
+    <text x="474" y="42" text-anchor="middle" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#27A9FF">SHEET</text>
+
+    <!-- Warning banner -->
+    <rect x="26" y="76" width="478" height="34" rx="9" fill="#27A9FF" fill-opacity="0.08" stroke="#27A9FF" stroke-opacity="0.28" stroke-width="0.8"/>
+    <text x="42" y="97" font-family="-apple-system, sans-serif" font-size="11.5" fill="#27A9FF">⚠  Saving changes stops “ubuntu-dev” and closes shell tabs first.</text>
+
+    <!-- Presets -->
+    <text x="26" y="136" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#94A3B8" letter-spacing="1.2">RESOURCES</text>
+    <g transform="translate(274, 121)" font-family="-apple-system, sans-serif" font-size="11" font-weight="600">
+      <text x="16" y="15" text-anchor="middle" fill="#94A3B8">Light</text>
+      <text x="72" y="15" text-anchor="middle" fill="#94A3B8">Balanced</text>
+      <text x="136" y="15" text-anchor="middle" fill="#94A3B8">Developer</text>
+      <rect x="180" y="0" width="48" height="22" rx="6" fill="#27A9FF" fill-opacity="0.18"/>
+      <text x="204" y="15" text-anchor="middle" fill="#27A9FF">Pro</text>
+    </g>
+
+    <!-- 3 Steppers -->
+    <g transform="translate(26, 152)">
+      <rect width="152" height="58" rx="11" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="12" y="21" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">CPU</text>
+      <text x="12" y="44" font-family="-apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">8 cores</text>
+      <text x="136" y="43" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">⇕</text>
+
+      <rect x="163" y="0" width="152" height="58" rx="11" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="175" y="21" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Memory</text>
+      <text x="175" y="44" font-family="-apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">8 GiB</text>
+      <text x="299" y="43" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">⇕</text>
+
+      <rect x="326" y="0" width="152" height="58" rx="11" fill="#FFFFFF" fill-opacity="0.055" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.8"/>
+      <text x="338" y="21" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Disk limit</text>
+      <text x="338" y="44" font-family="-apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">64 GiB</text>
+      <text x="462" y="43" text-anchor="end" font-family="-apple-system, sans-serif" font-size="12" fill="#94A3B8">⇕</text>
+    </g>
+    <text x="26" y="229" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Virtual disks can grow up to 512 GiB but cannot shrink below 48 GiB.</text>
+
+    <line x1="26" y1="246" x2="504" y2="246" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+    <text x="26" y="270" font-family="'SF Mono', monospace" font-size="10" font-weight="700" fill="#94A3B8" letter-spacing="1.2">VIRTUALIZATION</text>
+
+    <!-- Rosetta switch -->
+    <text x="26" y="297" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#FFFFFF">Rosetta x86_64 emulation</text>
+    <text x="26" y="314" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Run Intel Linux binaries on Apple Silicon via Apple Rosetta.</text>
+    <rect x="462" y="286" width="42" height="22" rx="11" fill="#27A9FF"/>
+    <circle cx="493" cy="297" r="8.5" fill="#FFFFFF"/>
+
+    <!-- Nested switch -->
+    <text x="26" y="345" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#FFFFFF">Nested virtualization</text>
+    <text x="26" y="362" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Enable KVM virtualization inside the guest (M3 or newer).</text>
+    <rect x="462" y="334" width="42" height="22" rx="11" fill="#27A9FF"/>
+    <circle cx="493" cy="345" r="8.5" fill="#FFFFFF"/>
+
+    <!-- Buttons -->
+    <rect x="26" y="382" width="90" height="34" rx="9" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="0.8"/>
+    <text x="71" y="403" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">Cancel</text>
+
+    <rect x="356" y="380" width="148" height="36" rx="10" fill="#27A9FF"/>
+    <text x="430" y="403" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#000000">✓  Stop &amp; Save</text>
+  </g>
+</svg>

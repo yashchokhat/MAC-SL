@@ -3,10 +3,6 @@
 </p>
 
 <p align="center">
-  <img src="App/Assets/Stack.png" alt="MAC-SL Logo" width="76" />
-</p>
-
-<p align="center">
   <img src="https://img.shields.io/badge/version-0.5.0-27A9FF?style=for-the-badge&amp;labelColor=0B1320" alt="Version 0.5.0" />
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(ARM64)-111827?style=for-the-badge&amp;logo=apple&amp;logoColor=27A9FF" alt="macOS Apple Silicon ARM64" />
   <img src="https://img.shields.io/badge/Swift%205-SwiftUI%20%2B%20AppKit-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="Swift 5" />
@@ -19,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="#screenshots--visual-tour">Screenshots</a> ·
+  <a href="#app-interface--visual-showcase">Interface</a> ·
   <a href="#linux-os-catalog-12-families--33-templates">Linux Catalog</a> ·
   <a href="#features">Features</a> ·
   <a href="#agentic-ai-beta-testing">Agentic AI</a> ·
@@ -34,7 +30,7 @@
 
 - [Overview](#overview)
 - [MAC-SL vs WSL 2](#mac-sl-vs-wsl-2)
-- [Screenshots & Visual Tour](#screenshots--visual-tour)
+- [App Interface & Visual Showcase](#app-interface--visual-showcase)
 - [Features](#features)
   - [Linux OS Catalog (12 Families · 33 Templates)](#linux-os-catalog-12-families--33-templates)
   - [VM Creation, Presets & Live Resource Editing](#vm-creation-presets--live-resource-editing)
@@ -83,55 +79,39 @@ Every part of MAC-SL is split cleanly across three tightly scoped layers:
 
 ---
 
-## Screenshots & Visual Tour
+## App Interface & Visual Showcase
 
-### Live Desktop App — Onboarding Tour (`MAC-SL vs WSL 2`)
+### New Machine — OS Platform & Pre-Launch Customization
+
+Choose from **12 Linux families (33 ARM64 templates)** with a version picker, quick resource presets (`Light`, `Balanced`, `Developer`, `Pro`), fine-grained CPU/RAM/disk steppers, and Rosetta x86_64 / nested virtualization toggles before booting.
 
 <p align="center">
-  <img src="docs/screenshots/tour-comparison.png" alt="MAC-SL Live Desktop Screenshot — Comparison Slide" width="100%" />
+  <img src="docs/assets/app-os-platform.svg" alt="MAC-SL New Machine — OS Platform &amp; Pre-Launch Customization" width="100%" />
 </p>
 
-### macOS Top Menu Bar Companion & Live Resource Popover
+### Machine Overview, Resource Editor & Live XNU Telemetry
+
+Inspect running state, live kernel RSS RAM, thread count, and active virtualization flags — or open **Edit Machine Settings** to tune CPU, RAM, disk limit (up to 512 GiB), Rosetta, and nested KVM.
+
+<p align="center">
+  <img src="docs/assets/app-overview-customization.svg" alt="MAC-SL Machine Overview, Resource Editor &amp; Live Telemetry" width="100%" />
+</p>
+
+### Multi-Tab 60 FPS Terminal & Hardened SSH Workspace
+
+Work across parallel local Linux PTY sessions and remote hardened OpenSSH servers side by side in a single dark-mode window with a live ARM64 status bar.
+
+<p align="center">
+  <img src="docs/assets/app-terminal-ssh.svg" alt="MAC-SL Multi-Tab 60 FPS Terminal &amp; Hardened SSH Workspace" width="100%" />
+</p>
+
+### macOS Top Menu Bar Companion
+
+Monitor total live RAM, active vCPUs, and memory pressure from your macOS top bar — and click any running VM to jump straight into its terminal tab.
 
 <p align="center">
   <img src="docs/assets/menubar-preview.svg" alt="MAC-SL macOS Top Menu Bar Companion Preview" width="100%" />
 </p>
-
-### Built-In Illustrated Feature Tour (`App/Assets/Slide1.png` – `Slide5.png`)
-
-MAC-SL opens with a clean logo + native macOS spinner transitioning into a pixel-aligned, smooth horizontal 5-slide carousel featuring custom dark-mode neon-cyan illustrations:
-
-<table>
-  <tr>
-    <td align="center" width="20%">
-      <img src="App/Assets/Slide1.png" alt="Linux on your Mac" width="180" /><br/>
-      <strong>1 · Overview</strong><br/>
-      <sub>Native ARM64 Linux with persistent disks &amp; 33 templates.</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="App/Assets/Slide2.png" alt="MAC-SL vs WSL 2" width="180" /><br/>
-      <strong>2 · Comparison</strong><br/>
-      <sub>Isolated per-machine VMs vs a single shared VM.</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="App/Assets/Slide3.png" alt="Where Rust Helps" width="180" /><br/>
-      <strong>3 · Under the hood</strong><br/>
-      <sub>Zero-dependency Rust engine + Apple Virtualization.</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="App/Assets/Slide4.png" alt="One Tab Per Task" width="180" /><br/>
-      <strong>4 · Workspace</strong><br/>
-      <sub>Multi-tab PTY terminals, resource editing &amp; SSH.</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="App/Assets/Slide5.png" alt="Agentic AI" width="180" /><br/>
-      <strong>5 · Agentic AI</strong><br/>
-      <sub>Local LLM &amp; API Key command assistant.</sub>
-    </td>
-  </tr>
-</table>
-
-> Replay the intro anytime from the sidebar via **About MAC-SL**.
 
 ---
 

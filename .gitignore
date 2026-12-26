@@ -3,3 +3,13 @@ Engine/target/
 *.app/
 .DS_Store
 generated_images/
+AI_CONTEXT.md
+AGENTS.md
+CLAUDE.md
+.gemini/
+.cursor/
+.codex/
+.vscode/
+*.log
+*.swp
+*~
