@@ -1,4 +1,7 @@
 .build/
+dist/
+*.dmg
+*.dmg.sha256
 Engine/target/
 *.app/
 .DS_Store

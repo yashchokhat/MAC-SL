@@ -22,11 +22,13 @@ app="$target/Contents"
 runtime="$app/Resources/runtime"
 mkdir -p "$app/MacOS" "$runtime/bin" "$runtime/share/lima"
 cp -f App/Assets/*.png "$app/Resources/"
+if [[ -f LICENSE ]]; then cp -f LICENSE "$app/Resources/LICENSE"; fi
 cp -f App/Info.plist "$app/"
 minos=$(otool -l .build/vendor/bin/limactl | awk '/minos/{print $2;exit}')
 if [[ -n "$minos" ]] && (( ${minos%%.*} >= 14 )); then
   plutil -replace LSMinimumSystemVersion -string "$minos" "$app/Info.plist"
 fi
+plutil -lint "$app/Info.plist"
 for tool in Engine/target/release/msl .build/vendor/bin/limactl; do
   dest="$runtime/bin/${tool##*/}"
   if ! cmp -s "$tool" "$dest"; then
@@ -40,10 +42,18 @@ for id in $("$runtime/bin/msl" catalog); do
   test -f "$runtime/share/lima/templates/$id.yaml" || { echo "Missing template $id"; exit 1; }
 done
 swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -whole-module-optimization App/*.swift -o .build/MAC-SL
+strip -x .build/MAC-SL
 mv -f .build/MAC-SL "$app/MacOS/MAC-SL"
 swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -parse-as-library Hypervisor/msl-vz.swift -o .build/msl-vz
+strip -x .build/msl-vz
 mv -f .build/msl-vz "$runtime/bin/msl-vz"
-if [[ -f .build/AppIcon.icns ]]; then cp .build/AppIcon.icns "$app/Resources/"; fi
-codesign --force --sign - --entitlements App/MAC-SL.entitlements "$runtime/bin/msl-vz"
-codesign --force --sign - "$target"
-codesign --verify --strict "$target"
+if [[ -f .build/AppIcon.icns ]]; then cp -f .build/AppIcon.icns "$app/Resources/"; fi
+
+identity="${CODESIGN_IDENTITY:--}"
+sign_flags=(--force --sign "$identity")
+if [[ "$identity" != "-" ]]; then
+  sign_flags+=(--options runtime --timestamp)
+fi
+codesign "${sign_flags[@]}" --entitlements App/MAC-SL.entitlements "$runtime/bin/msl-vz"
+codesign "${sign_flags[@]}" "$target"
+codesign --verify --deep --strict "$target"
