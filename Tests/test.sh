@@ -55,6 +55,20 @@ expect_failure delete demo --confirm demo
 test -f "$temp/.mac-sl/demo.spec"
 rm "$temp/.mac-sl/vms/demo/blocked"
 HOME="$temp" "$dir/msl" start demo
+# Verify Rust fast-path list, stats, and prefetch
+echo "$$" > "$temp/.mac-sl/vms/demo/ha.pid"
+fast_list=$(HOME="$temp" "$dir/msl" list)
+echo "$fast_list" | grep -q '^demo	Running	'
+fast_stats=$(HOME="$temp" "$dir/msl" stats demo)
+echo "$fast_stats" | grep -Eq '^[0-9]+	[0-9]+	[0-9]+	[0-9]+$'
+rm -f "$temp/.mac-sl/vms/demo/ha.pid"
+test "$(HOME="$temp" "$dir/msl" stats demo)" = "stopped"
+test "$(HOME="$temp" "$dir/msl" prefetch demo)" = "PREFETCH_SKIP"
+# Verify Option 3 Native VZ initialization (ISO 9660 cidata + sparse raw disk + config.json)
+HOME="$temp" "$dir/msl" vz-init native-lab ubuntu-24.04 2 2 16 1 0
+test -f "$temp/.mac-sl/vz/native-lab/config.json"
+test -f "$temp/.mac-sl/vz/native-lab/seed.iso"
+test -f "$temp/.mac-sl/vz/native-lab/disk.raw"
 swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH}.swift Tests/Smoke.swift -o "$temp/test"
 # Keep SSH tests local, including on Macs with custom SSH profiles.
 mv "$dir/msl" "$dir/msl-real"

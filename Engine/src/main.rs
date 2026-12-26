@@ -1,4 +1,8 @@
 // MAC-SL's process boundary. Only known templates and validated arguments reach Lima.
+mod fastpath;
+mod sha256;
+mod vz;
+
 use std::{
     env, fs, io,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
@@ -42,7 +46,7 @@ const DISTROS: &[&str] = &[
     "docker-rootful",
 ];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | info | prune | catalog";
+const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats NAME | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -337,6 +341,57 @@ fn run(a: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    if op == "vz-check" {
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let runner = exe.parent().unwrap().join("msl-vz");
+        if !runner.is_file() {
+            return Err("Native VZ hypervisor binary (msl-vz) is missing. Rebuild MAC-SL.".into());
+        }
+        let status = Command::new(&runner)
+            .arg("check")
+            .status()
+            .map_err(|e| format!("Failed to invoke msl-vz: {e}"))?;
+        if !status.success() {
+            return Err("Apple Virtualization check failed.".into());
+        }
+        return Ok(());
+    }
+    if op == "vz-init" {
+        if !(a.len() == 6 || a.len() == 8) || !valid(&a[1]) || !DISTROS.contains(&a[2].as_str()) {
+            return Err(USAGE.into());
+        }
+        let (cpus, ram, disk) = check_resources(&a[3], &a[4], &a[5])?;
+        let rosetta = a.get(6).map(String::as_str) == Some("1");
+        let nested = a.get(7).map(String::as_str) == Some("1");
+        let vz_root = root.join("vz");
+        return vz::init_native_vm(
+            &vz_root,
+            &vz::NativeVmSpec {
+                name: &a[1],
+                template: &a[2],
+                cpus,
+                ram_gib: ram,
+                disk_gib: disk,
+                rosetta,
+                nested,
+            },
+        );
+    }
+    if op == "vz-run" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let runner = exe.parent().unwrap().join("msl-vz");
+        let vm_dir = root.join("vz").join(name);
+        if !vm_dir.join("config.json").is_file() {
+            return Err("Native VZ machine not found. Run `msl vz-init` first.".into());
+        }
+        return vz::spawn_vz_runner(&runner, &vm_dir);
+    }
+    if op == "vz-console" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let sock = root.join("vz").join(name).join("console.sock");
+        return vz::attach_console(&sock);
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -553,7 +608,29 @@ fn run(a: &[String]) -> Result<()> {
                     .map_err(|e| format!("Machine removed, but profile cleanup failed: {e}"))?;
                 return Ok(());
             }
+            "stats" if a.len() == 2 => {
+                if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&home.join(name)) {
+                    println!("{pid}\t{rss}\t{cpu_ns}\t{threads}");
+                } else {
+                    println!("stopped");
+                }
+                return Ok(());
+            }
+            "prefetch" if a.len() == 2 => {
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                return fastpath::prefetch_image(&yaml, &cache_dir);
+            }
             "shell" | "tty" => {
+                if let Some(mut ssh_cmd) =
+                    fastpath::direct_ssh_command(&home.join(name), name, &a[2..])
+                {
+                    if op == "tty" {
+                        return terminal(ssh_cmd);
+                    }
+                    return Err(ssh_cmd.exec().to_string());
+                }
                 cmd.args(["shell", name]).args(&a[2..]);
                 if op == "tty" {
                     return terminal(cmd);
@@ -565,6 +642,50 @@ fn run(a: &[String]) -> Result<()> {
     }
     if op == "list" {
         use io::Write;
+        // Fast native Rust path: check ha.pid / vz.pid / ssh.config in <1ms without spawning Go limactl.
+        let mut fast_rows: Option<Vec<(String, &'static str, String)>> = Some(Vec::new());
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !valid(stem) {
+                    continue;
+                }
+                let vm_dir = home.join(stem);
+                if !vm_dir.join("lima.yaml").is_file() {
+                    continue;
+                }
+                match fastpath::fast_vm_status(&vm_dir) {
+                    Some(status) => {
+                        if let Ok(spec_text) = fs::read_to_string(&path) {
+                            if let Some(ref mut rows) = fast_rows {
+                                rows.push((stem.to_string(), status, spec_text.trim().to_string()));
+                            }
+                        }
+                    }
+                    None => {
+                        fast_rows = None;
+                        break;
+                    }
+                }
+            }
+        } else {
+            fast_rows = None;
+        }
+        if let Some(mut rows) = fast_rows {
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut stdout = io::BufWriter::new(io::stdout().lock());
+            for (name, status, spec) in rows {
+                let _ = writeln!(stdout, "{name}\t{status}\t{spec}");
+            }
+            let _ = stdout.flush();
+            return Ok(());
+        }
         let out = cmd.output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).into_owned());

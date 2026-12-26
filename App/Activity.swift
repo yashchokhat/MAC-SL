@@ -142,6 +142,25 @@ struct Activity: Identifiable {
   mutating func received(_ text: String) {
     let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !message.isEmpty else { return }
+    if message.hasPrefix("PROGRESS\t") {
+      let parts = message.split(separator: "\t")
+      if parts.count >= 5,
+        let bytes = Int64(parts[1]),
+        let total = Int64(parts[2]),
+        let rate = Double(parts[3]),
+        let url = URL(string: String(parts[4]))
+      {
+        advance(.image)
+        download = Download(
+          source: url, bytes: bytes, total: total > 0 ? total : nil, rate: rate > 0 ? rate : nil)
+      }
+      return
+    }
+    if message.hasPrefix("CACHE_HIT\t") || message.hasPrefix("PREFETCH_DONE\t") {
+      download = nil
+      return
+    }
+    if message == "PREFETCH_SKIP" { return }
     lines.append(String(message.suffix(480)))
     if lines.count > 60 { lines.removeFirst() }
     guard phase == .image || phase == .boot else { return }

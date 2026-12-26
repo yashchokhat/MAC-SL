@@ -388,7 +388,12 @@ enum Engine {
           try await track(["reset", name, "--confirm", typed])
         }
         if stages.contains(.boot) {
-          busy?.advance(stages.contains(.image) ? .image : .boot)
+          if stages.contains(.image) {
+            busy?.advance(.image)
+            try? await track(["prefetch", name])
+          } else {
+            busy?.advance(.boot)
+          }
           try await track(["start", name])
           busy?.advance(.shell)
         }

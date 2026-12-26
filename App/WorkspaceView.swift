@@ -46,7 +46,10 @@ struct Sidebar: View {
   @ViewState private var query = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
-      Brand().padding(.horizontal, 6).padding(.top, 8)
+      Brand(scale: 1.16)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
       Button {
         store.select(nil)
       } label: {
@@ -369,6 +372,7 @@ struct Setup: View {
 struct Overview: View {
   @ObservedObject var store: Workspace
   let vm: Machine
+  @ViewState private var liveStats: (pid: Int, rss: Int64, threads: Int)?
   func metric(_ label: String, _ icon: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       Label(label, systemImage: icon).foregroundStyle(Color.muted)
@@ -443,6 +447,18 @@ struct Overview: View {
             systemImage: "square.stack.3d.up"
           ).foregroundStyle(vm.nested ? Color.neon : Color.muted)
             .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.035)
+          if let stats = liveStats, vm.running {
+            Label(
+              "Live RAM: \(ByteCountFormatter.string(fromByteCount: stats.rss, countStyle: .memory))",
+              systemImage: "waveform.path.ecg"
+            ).foregroundStyle(Color.neon)
+              .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.035)
+            Label(
+              "PID \(stats.pid) · \(stats.threads) threads",
+              systemImage: "bolt.fill"
+            ).foregroundStyle(Color.muted)
+              .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.035)
+          }
           Spacer()
         }.font(.system(size: 12, weight: .medium))
         HStack {
@@ -477,6 +493,23 @@ struct Overview: View {
           }
         }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
       }.padding(32).frame(maxWidth: 1000).frame(maxWidth: .infinity)
+    }
+    .task(id: "\(vm.id)-\(vm.running)") {
+      liveStats = nil
+      guard vm.running else { return }
+      while !Task.isCancelled {
+        if let out = try? await Engine.run(["stats", vm.id]) {
+          let parts = out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t")
+          if parts.count >= 4, let pid = Int(parts[0]), let rss = Int64(parts[1]),
+            let threads = Int(parts[3])
+          {
+            liveStats = (pid, rss, threads)
+          } else {
+            liveStats = nil
+          }
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+      }
     }
   }
 }
@@ -541,7 +574,7 @@ struct TabStrip: View {
                 } label: {
                   Label(
                     "\(tab.remote?.label ?? tab.machine) · \(tab.index)",
-                    systemImage: tab.remote == nil ? "terminal" : "server.rack"
+                    systemImage: tab.remote == nil ? "apple.terminal.fill" : "server.rack"
                   ).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 }
                 Button {
@@ -673,5 +706,18 @@ struct Root: View {
               || store.settings || store.benchmark)
         }
       }
+    MenuBarExtra {
+      MenuBarPanel(store: store)
+    } label: {
+      let live = store.machines.filter(\.running).count
+      HStack(spacing: 4) {
+        Image(systemName: live > 0 ? "apple.terminal.fill" : "apple.terminal")
+          .symbolRenderingMode(.hierarchical)
+        if live > 0 {
+          Text("\(live)").monospacedDigit()
+        }
+      }
+    }
+    .menuBarExtraStyle(.window)
   }
 }

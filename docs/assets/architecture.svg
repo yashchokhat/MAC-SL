@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" width="1120" height="440" role="img" aria-label="MAC-SL 3-Layer System Architecture">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050911"/>
+      <stop offset="100%" stop-color="#08121E"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#27A9FF"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="440" rx="20" fill="url(#archBg)" stroke="#27A9FF" stroke-opacity="0.25" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="40" y="42" font-family="'SF Mono', ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#27A9FF" letter-spacing="1.8">SYSTEM ARCHITECTURE</text>
+  <text x="40" y="70" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">Three-Layer Isolated Design for Apple Silicon</text>
+
+  <!-- Layer 1: Desktop UI -->
+  <g transform="translate(40, 98)">
+    <rect width="1040" height="86" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#27A9FF" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="18" y="16" width="106" height="22" rx="6" fill="#27A9FF" fill-opacity="0.16"/>
+    <text x="71" y="31" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#27A9FF">LAYER 1 · UI</text>
+    <text x="18" y="64" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">SwiftUI + AppKit Desktop</text>
+
+    <!-- Sub-boxes -->
+    <g transform="translate(260, 18)" font-family="-apple-system, BlinkMacSystemFont, sans-serif">
+      <rect x="0" y="0" width="176" height="50" rx="10" fill="#0B1422" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+      <text x="14" y="22" font-size="12.5" font-weight="700" fill="#FFFFFF">Workspace &amp; Panels</text>
+      <text x="14" y="39" font-size="11" fill="#94A3B8">33 OS Setup · Edit · Clone</text>
+
+      <rect x="190" y="0" width="184" height="50" rx="10" fill="#0B1422" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+      <text x="204" y="22" font-size="12.5" font-weight="700" fill="#FFFFFF">60 FPS VT100 Terminal</text>
+      <text x="204" y="39" font-size="11" fill="#94A3B8">NSTextView · PTY · Tabs</text>
+
+      <rect x="388" y="0" width="184" height="50" rx="10" fill="#0B1422" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+      <text x="402" y="22" font-size="12.5" font-weight="700" fill="#FFFFFF">Menu Bar Companion</text>
+      <text x="402" y="39" font-size="11" fill="#94A3B8">Live RAM · 1-Click Terminal</text>
+
+      <rect x="586" y="0" width="176" height="50" rx="10" fill="#0B1422" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.9"/>
+      <text x="600" y="22" font-size="12.5" font-weight="700" fill="#FFFFFF">Hardened SSH Client</text>
+      <text x="600" y="39" font-size="11" fill="#94A3B8">IPv4/IPv6 · Validated</text>
+    </g>
+  </g>
+
+  <!-- Arrows Layer 1 -> Layer 2 -->
+  <line x1="390" y1="184" x2="390" y2="212" stroke="#27A9FF" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="730" y1="184" x2="730" y2="212" stroke="#27A9FF" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <text x="560" y="203" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" fill="#9FB3C8">Process Pipe / openpty()  ·  No direct shell invocation</text>
+
+  <!-- Layer 2: Rust Process Boundary -->
+  <g transform="translate(40, 214)">
+    <rect width="1040" height="90" rx="14" fill="#27A9FF" fill-opacity="0.06" stroke="#27A9FF" stroke-opacity="0.72" stroke-width="1.3"/>
+    <rect x="18" y="16" width="132" height="22" rx="6" fill="#27A9FF" fill-opacity="0.20"/>
+    <text x="84" y="31" text-anchor="middle" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#27A9FF">LAYER 2 · RUST</text>
+    <text x="18" y="66" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">msl Engine (Zero Deps)</text>
+
+    <g transform="translate(260, 18)" font-family="-apple-system, BlinkMacSystemFont, sans-serif">
+      <rect x="0" y="0" width="176" height="54" rx="10" fill="#0B1422" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <text x="14" y="23" font-size="12.5" font-weight="700" fill="#27A9FF">Fast-Path &amp; Telemetry</text>
+      <text x="14" y="40" font-size="11" fill="#94A3B8">&lt;1ms list · proc_pidinfo</text>
+
+      <rect x="190" y="0" width="184" height="54" rx="10" fill="#0B1422" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <text x="204" y="23" font-size="12.5" font-weight="700" fill="#27A9FF">4-Way Prefetcher</text>
+      <text x="204" y="40" font-size="11" fill="#94A3B8">Range DL · FIPS SHA-256</text>
+
+      <rect x="388" y="0" width="184" height="54" rx="10" fill="#0B1422" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <text x="402" y="23" font-size="12.5" font-weight="700" fill="#27A9FF">Security Boundary</text>
+      <text x="402" y="40" font-size="11" fill="#94A3B8">Whitelist · No symlinks</text>
+
+      <rect x="586" y="0" width="176" height="54" rx="10" fill="#0B1422" stroke="#27A9FF" stroke-opacity="0.32" stroke-width="0.9"/>
+      <text x="600" y="23" font-size="12.5" font-weight="700" fill="#27A9FF">VZ Provisioner</text>
+      <text x="600" y="40" font-size="11" fill="#94A3B8">ISO 9660 cidata · RAW</text>
+    </g>
+  </g>
+
+  <!-- Arrows Layer 2 -> Layer 3 -->
+  <line x1="250" y1="304" x2="250" y2="332" stroke="#27A9FF" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="560" y1="304" x2="560" y2="332" stroke="#27A9FF" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="870" y1="304" x2="870" y2="332" stroke="#27A9FF" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Layer 3: Virtualization Backends & OpenSSH -->
+  <g transform="translate(40, 334)">
+    <!-- Lima 2.3.2 -->
+    <rect x="0" y="0" width="332" height="78" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+    <text x="20" y="26" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#94A3B8">STABLE RUNTIME</text>
+    <text x="20" y="48" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Lima 2.3.2 + Apple VZ</text>
+    <text x="20" y="66" font-family="'SF Mono', ui-monospace, monospace" font-size="11" fill="#9FB3C8">--vm-type=vz · aarch64 · Rosetta</text>
+
+    <!-- Native msl-vz -->
+    <rect x="354" y="0" width="332" height="78" rx="14" fill="#27A9FF" fill-opacity="0.08" stroke="#27A9FF" stroke-opacity="0.65" stroke-width="1.2"/>
+    <text x="374" y="26" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#27A9FF">NATIVE HYPERVISOR</text>
+    <text x="374" y="48" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">msl-vz (Apple VZ Direct)</text>
+    <text x="374" y="66" font-family="'SF Mono', ui-monospace, monospace" font-size="11" fill="#9FB3C8">VZEFIBootLoader · hvc0 · vsock</text>
+
+    <!-- Remote OpenSSH -->
+    <rect x="708" y="0" width="332" height="78" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+    <text x="728" y="26" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#94A3B8">REMOTE ACCESS</text>
+    <text x="728" y="48" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">/usr/bin/ssh (OpenSSH)</text>
+    <text x="728" y="66" font-family="'SF Mono', ui-monospace, monospace" font-size="11" fill="#9FB3C8">Direct Exec · Hardened Flags</text>
+  </g>
+</svg>

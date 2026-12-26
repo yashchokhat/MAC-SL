@@ -144,6 +144,10 @@ import Foundation
     task.download?.total = nil
     precondition(task.download?.badge == nil && task.download?.indicator.isEmpty == false)
     precondition(task.download?.fraction == nil && task.download!.summary.contains("received"))
+    task.received("PROGRESS\t500\t1000\t250\thttps://example.org/ubuntu.img")
+    precondition(task.download?.fraction == 0.5 && task.download?.rate == 250)
+    task.received("PREFETCH_DONE\thttps://example.org/ubuntu.img\t1000")
+    precondition(task.download == nil)
     task.received("Starting VZ")
     precondition(task.phase == .boot && task.download == nil)
     task.received("READY. Run: example")

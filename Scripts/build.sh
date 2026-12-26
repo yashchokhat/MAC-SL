@@ -41,6 +41,9 @@ for id in $("$runtime/bin/msl" catalog); do
 done
 swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -whole-module-optimization App/*.swift -o .build/MAC-SL
 mv -f .build/MAC-SL "$app/MacOS/MAC-SL"
+swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -parse-as-library Hypervisor/msl-vz.swift -o .build/msl-vz
+mv -f .build/msl-vz "$runtime/bin/msl-vz"
 if [[ -f .build/AppIcon.icns ]]; then cp .build/AppIcon.icns "$app/Resources/"; fi
+codesign --force --sign - --entitlements App/MAC-SL.entitlements "$runtime/bin/msl-vz"
 codesign --force --sign - "$target"
 codesign --verify --strict "$target"

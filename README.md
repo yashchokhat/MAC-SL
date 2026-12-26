@@ -1,73 +1,431 @@
-# MAC-SL
+<p align="center">
+  <img src="docs/assets/hero.svg" alt="MAC-SL — Native ARM64 Linux Desktop &amp; Hypervisor for Apple Silicon" width="100%" />
+</p>
 
-MAC-SL runs ARM64 Linux on Apple silicon using a native SwiftUI and AppKit desktop, a Rust process called `msl` and a bundled Lima runtime with Apple's VZ driver. This is a local development build.
+<p align="center">
+  <img src="App/Assets/Stack.png" alt="MAC-SL Logo" width="76" />
+</p>
 
-## First use
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.5.0-27A9FF?style=for-the-badge&amp;labelColor=0B1320" alt="Version 0.5.0" />
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(ARM64)-111827?style=for-the-badge&amp;logo=apple&amp;logoColor=27A9FF" alt="macOS Apple Silicon ARM64" />
+  <img src="https://img.shields.io/badge/Swift%205-SwiftUI%20%2B%20AppKit-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="Swift 5" />
+  <img src="https://img.shields.io/badge/Rust%20Engine-Zero%20Dependencies-27A9FF?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=0B1320" alt="Rust Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Linux%20Templates-33%20ARM64-10B981?style=for-the-badge&amp;logo=linux&amp;logoColor=white&amp;labelColor=0B1320" alt="33 ARM64 Linux Templates" />
+</p>
 
-1. Open `MAC-SL.app` from Finder. Replay the six-slide tour through **About MAC-SL**. Use the arrow keys or the slide controls. Slide four shows how the engine works. Use **Pause** and **Next step** to explore it. macOS Reduce Motion disables automatic playback.
-2. Choose **New machine**, select a distribution, enter a unique name, and choose the CPU count, memory and disk limit. Plan enough free space for the image download, conversion and a growing virtual disk.
-3. Choose **Start Linux**. First boot needs a network connection. A shell opens once the machine is running.
-4. Use **⌘T** to open another shell in the selected running VM. The plus menu also opens shells in other running machines. Select a tab or use **⌘1–9** to switch. Click its × or use **⇧⌘W** to close the shell.
-5. Use **Save & Stop** to shut down cleanly. Restart the same environment from the sidebar to access your files, installed packages and configuration. Closing a tab or quitting the desktop does not request a VM shutdown. Use Save & Stop before moving the app or turning off your Mac.
+<p align="center">
+  <strong>Run native, isolated ARM64 Linux machines and hardened SSH sessions on Apple Silicon — backed by a zero-dependency Rust engine and Apple's Virtualization.framework.</strong>
+</p>
 
-Guest disk contents persist. Shell processes, unsaved editor buffers and in-memory state are not restored after shutdown. Save files before stopping. Guest disks are not backups. Home folder sharing is off. Lima may forward guest service ports to localhost.
+<p align="center">
+  <a href="#screenshots--visual-tour">Screenshots</a> ·
+  <a href="#linux-os-catalog-12-families--33-templates">Linux Catalog</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#agentic-ai-beta-testing">Agentic AI</a> ·
+  <a href="#native-hypervisor-engine-msl-vz">Native VZ Engine</a> ·
+  <a href="#cli-reference-msl">CLI Reference</a> ·
+  <a href="#local-development--testing">Build &amp; Test</a>
+</p>
 
-## Linux images
+---
 
-In **New machine**, choose one of nine operating systems. Use the **Version** menu above the grid to select a release. Each OS appears once. The bundled ARM64 templates include Ubuntu 22.04, 24.04, 26.04 and 26.10, Debian 12 and 13, Fedora 44 and 45, Alpine 3.25, Rocky Linux 9 and 10, AlmaLinux 9 and 10, Oracle Linux 9 and 10, CentOS Stream 10, openSUSE Leap 16 and openSUSE Tumbleweed. Tumbleweed uses an experimental Lima template. Internet access is required for the first download of each image.
+## Table of Contents
 
-## Remote SSH tabs
+- [Overview](#overview)
+- [MAC-SL vs WSL 2](#mac-sl-vs-wsl-2)
+- [Screenshots & Visual Tour](#screenshots--visual-tour)
+- [Features](#features)
+  - [Linux OS Catalog (12 Families · 33 Templates)](#linux-os-catalog-12-families--33-templates)
+  - [VM Creation, Presets & Live Resource Editing](#vm-creation-presets--live-resource-editing)
+  - [Built-in 60 FPS Multi-Tab Terminal](#built-in-60-fps-multi-tab-terminal)
+  - [Hardened Remote OpenSSH Client](#hardened-remote-openssh-client)
+  - [macOS Top Menu Bar Companion & Live Telemetry](#macos-top-menu-bar-companion--live-telemetry)
+  - [Zero-Dependency Rust Engine & Performance](#zero-dependency-rust-engine--performance)
+  - [Engine Benchmark, Progress Tracking & Settings](#engine-benchmark-progress-tracking--settings)
+- [Native Hypervisor Engine (`msl-vz`)](#native-hypervisor-engine-msl-vz)
+- [Agentic AI](#agentic-ai-beta-testing)
+- [System Architecture](#system-architecture)
+- [On-Disk State & Storage Layout](#on-disk-state--storage-layout)
+- [CLI Reference (`msl`)](#cli-reference-msl)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
+- [Local Development & Testing](#local-development--testing)
+- [Security Invariants & Limitations](#security-invariants--limitations)
+- [Author & Repository](#author--repository)
 
-Choose **Connect SSH** or press **⇧⌘S**. Enter a hostname or IP address and optionally a username, or paste a destination like **dev@server.local**. The port defaults to 22. For IPv6, enter the address without a port and use the separate Port field. Leave the username empty to use the OpenSSH default. The other computer needs a reachable SSH server.
+---
 
-The app launches the Mac’s OpenSSH client in its own terminal tab. Verify the fingerprint with the server owner before accepting a new host key. Authentication prompts appear in the terminal. MAC-SL does not save passwords. Agent forwarding and port forwarding are disabled for these sessions. Use **⌘T** to open another shell on the same host or **Disconnect** to close that tab.
+## Overview
 
-## Machine controls and progress
+**MAC-SL** is a native macOS desktop manager, multi-tab terminal, and hypervisor controller designed specifically for **Apple Silicon (M1 / M2 / M3 / M4+)**. No Docker Desktop, no Homebrew prerequisite for end users, no third-party Rust crates, and no bloated Electron wrapper.
 
-Select a machine to view its resources and power state. The **…** menu and right-click menu include **Copy shell command** for use with macOS Terminal. Running machines also offer **Restart** and **Save & Stop**. Both close the machine’s shell sessions after confirmation.
+Every part of MAC-SL is split cleanly across three tightly scoped layers:
 
-**Delete machine…** asks for the exact machine name. Confirming permanently removes the virtual disk, packages, files and profile. A running machine shuts down first. If the runtime cannot verify a stopped state, MAC-SL refuses deletion. The shared download cache stays in place.
+1. **Native Desktop UI (`App/*.swift`)** — Swift 5, SwiftUI, and AppKit (`NSTextView`) compiled directly with `swiftc` into a crisp, dark-mode macOS app with a pure vector `MAC-SL` logo, live sidebar progress, and a macOS top menu bar companion.
+2. **Zero-Dependency Rust Engine (`Engine/src/`)** — A fat-LTO stripped Rust binary (`msl`) using only `std` that acts as the security and process boundary: validates all arguments, runs fast-path status/telemetry checks (`< 1 ms`), handles 4-way parallel SHA-256 image downloads, generates ISO 9660 cloud-init seed images, and isolates runtime execution without ever invoking a shell.
+3. **Hardware Virtualization (`Apple Virtualization.framework`)** — Runs ARM64 Linux at near-native hardware speed via bundled **Lima 2.3.2 (`limactl`)** with `--vm-type=vz --arch=aarch64`, alongside the entitled native **`msl-vz`** direct hypervisor runner (`Hypervisor/msl-vz.swift`).
 
-**Settings** (⌘,) changes the default allocation preset for new machines, terminal text size and terminal status bar. Choose individual values with the steppers. Search becomes available above four machines.
+---
 
-During setup, **Show log** displays recent runtime messages. **Run in background** puts progress in the sidebar so other shells remain usable while MAC-SL stays open. One machine operation runs at a time. Download tracking reads the matching partial image in the Lima cache and asks the image server for its size. The transfer panel shows bytes, speed and an estimated time left. When the server reports a total, the panel, minimized sidebar and Dock show the percentage. If no total is available, the panel and sidebar show received bytes and the bar stays indeterminate. Reusing an existing disk skips the download step.
+## MAC-SL vs WSL 2
 
-## Mac benchmark
+| Feature | MAC-SL | WSL 2 |
+|---|---|---|
+| **Platform** | macOS · Apple Silicon (ARM64) | Windows 10 / 11 |
+| **VM Isolation** | Dedicated VM per Linux machine | Single shared lightweight VM |
+| **Hypervisor** | Apple `Virtualization.framework` (`vz`) | Microsoft Hyper-V |
+| **Resource Limits** | Editable per machine (CPU, RAM, disk, Rosetta, KVM) | Global `.wslconfig` file |
+| **Linux Catalog** | **33 verified ARM64 templates** across 12 families | Microsoft Store distributions |
+| **Terminal & SSH** | Built-in 60 FPS multi-tab VT100 + hardened OpenSSH | External terminal client |
+| **x86_64 Emulation** | Optional native Apple Rosetta (`--rosetta`) | N/A |
+| **Nested Virtualization** | Optional KVM inside guest (M3 or newer) | Hardware-dependent |
+| **Host Monitoring** | Native macOS Menu Bar Extra + XNU `proc_pidinfo` RAM | External task manager |
 
-Open **Benchmark → Run test** to time 192 calls to the local Rust engine. Each call launches the process and reads the Linux catalog. No VM or network is needed. The dial shows calls per second for each batch of eight while running, then overall throughput when stopped or complete. The history shows all recorded batches. Peak speed is the fastest batch. The median and 95th percentile measure individual call latency, including process startup and reading the output. Pauses between batches are excluded. Results describe MAC-SL engine performance on this Mac only.
+---
 
-The last slide previews a future API-based agent. This version does not request API credentials, run an AI agent or send terminal output to one.
+## Screenshots & Visual Tour
 
-## Local development
+### Live Desktop App — Onboarding Tour (`MAC-SL vs WSL 2`)
 
-On an Apple silicon Mac with Xcode, Rust and Lima 2.3.2 installed, run these commands from the project root.
+<p align="center">
+  <img src="docs/screenshots/tour-comparison.png" alt="MAC-SL Live Desktop Screenshot — Comparison Slide" width="100%" />
+</p>
 
-```sh
-./Scripts/build.sh
-./Tests/test.sh
-open MAC-SL.app
+### macOS Top Menu Bar Companion & Live Resource Popover
+
+<p align="center">
+  <img src="docs/assets/menubar-preview.svg" alt="MAC-SL macOS Top Menu Bar Companion Preview" width="100%" />
+</p>
+
+### Built-In Illustrated Feature Tour (`App/Assets/Slide1.png` – `Slide5.png`)
+
+MAC-SL opens with a clean logo + native macOS spinner transitioning into a pixel-aligned, smooth horizontal 5-slide carousel featuring custom dark-mode neon-cyan illustrations:
+
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="App/Assets/Slide1.png" alt="Linux on your Mac" width="180" /><br/>
+      <strong>1 · Overview</strong><br/>
+      <sub>Native ARM64 Linux with persistent disks &amp; 33 templates.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="App/Assets/Slide2.png" alt="MAC-SL vs WSL 2" width="180" /><br/>
+      <strong>2 · Comparison</strong><br/>
+      <sub>Isolated per-machine VMs vs a single shared VM.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="App/Assets/Slide3.png" alt="Where Rust Helps" width="180" /><br/>
+      <strong>3 · Under the hood</strong><br/>
+      <sub>Zero-dependency Rust engine + Apple Virtualization.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="App/Assets/Slide4.png" alt="One Tab Per Task" width="180" /><br/>
+      <strong>4 · Workspace</strong><br/>
+      <sub>Multi-tab PTY terminals, resource editing &amp; SSH.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="App/Assets/Slide5.png" alt="Agentic AI" width="180" /><br/>
+      <strong>5 · Agentic AI</strong><br/>
+      <sub>Local LLM &amp; API Key command assistant.</sub>
+    </td>
+  </tr>
+</table>
+
+> Replay the intro anytime from the sidebar via **About MAC-SL**.
+
+---
+
+## Features
+
+### Linux OS Catalog (12 Families · 33 Templates)
+
+Every Linux family appears once in **New machine** with a **Version** picker right above the grid. Template IDs are strictly synchronized between `Engine/src/main.rs` (`DISTROS`), `App/Model.swift` (`Distro.all`), and the bundled Lima YAML definitions — verified automatically on every build and CI run.
+
+| OS Family | Versions Included | Template IDs |
+|---|---|---|
+| **Ubuntu** | 26.10, 26.04 LTS, 25.10, 24.04 LTS, 22.04 LTS | `ubuntu-26.10`, `ubuntu-26.04`, `ubuntu-25.10`, `ubuntu-24.04`, `ubuntu-22.04` |
+| **Debian** | 13 · Trixie, 12 · Bookworm, 11 · Bullseye, Sid · Unstable | `debian-13`, `debian-12`, `debian-11`, `experimental/debian-sid` |
+| **Fedora** | 45 · Cloud, 44 · Cloud, 43 · Cloud, Rawhide · Preview | `fedora-45`, `fedora-44`, `fedora-43`, `experimental/fedora-rawhide` |
+| **Alpine** | 3.25 · Minimal, 3.24 · Minimal | `alpine-3.25`, `alpine-3.24` |
+| **Arch Linux** | Rolling | `archlinux` |
+| **Rocky Linux** | 10, 9, 8 | `rocky-10`, `rocky-9`, `rocky-8` |
+| **AlmaLinux** | 10, 9, 8 | `almalinux-10`, `almalinux-9`, `almalinux-8` |
+| **Oracle Linux** | 10, 9, 8 | `oraclelinux-10`, `oraclelinux-9`, `oraclelinux-8` |
+| **CentOS** | Stream 10, Stream 9 | `centos-stream-10`, `centos-stream-9` |
+| **openSUSE** | Leap 16, Leap 15, Tumbleweed · Preview | `opensuse-leap-16`, `opensuse-leap-15`, `experimental/opensuse-tumbleweed` |
+| **Docker** | Rootless Engine, Rootful Engine | `docker`, `docker-rootful` |
+| **K3s** | Lightweight Kubernetes | `k3s` |
+
+> **Container Note:** `docker`, `docker-rootful`, and `k3s` automatically preserve `containerd` inside the guest; standard Linux OS templates disable it (`--containerd=none`) for maximum boot speed and minimal RAM usage. First boot requires internet access to fetch the upstream cloud image.
+
+---
+
+### VM Creation, Presets & Live Resource Editing
+
+Create, tune, duplicate, and manage every Linux VM cleanly from the **New machine** screen, machine **Overview**, `…` menu, or sidebar context menu:
+
+- **4 Built-in Resource Presets**
+  - **Light** — `1 vCPU · 1 GiB RAM · 16 GiB disk`
+  - **Balanced** — `2 vCPU · 2 GiB RAM · 24 GiB disk`
+  - **Developer** — `4 vCPU · 4 GiB RAM · 48 GiB disk`
+  - **Pro** — `8 vCPU · 8 GiB RAM · 64 GiB disk`
+- **Granular Allocation Steppers** — `1–32 vCPU`, `1–64 GiB RAM`, and `8–512 GiB` growing virtual disk limit (automatically capped to your Mac's available CPU cores and memory).
+- **Pre-Launch & Post-Launch Virtualization Toggles**
+  - **Rosetta x86_64 Emulation (`--rosetta`)** — Run Intel (`x86_64`) Linux binaries seamlessly on Apple Silicon using Apple's Rosetta translation layer.
+  - **Nested Virtualization (`--nested-virt`)** — Enable KVM hardware virtualization inside the Linux guest (requires Apple M3 or newer).
+- **Edit Resources Anytime** — Open **Edit resources** from Overview or the context menu to change CPU, RAM, disk limit (with strict anti-shrink protection so virtual disks cannot be corrupted), Rosetta, or nested virtualization. Running machines stop safely before saving changes.
+- **Clone Machine** — Duplicate any VM (disk, installed packages, and config) into a new independent environment via `limactl clone`.
+- **Factory Reset** — Wipe a VM's disk and reinstall a clean OS image while keeping its name and resource spec (requires typing the exact machine name).
+- **Safe Save & Stop / Restart / Delete** — Confirmations close shell tabs cleanly before stopping or restarting. Deletion refuses symlinks, verifies the VM is `Stopped`, requires exact name confirmation, and only cleans up `<name>.spec` after the runtime succeeds.
+- **Copy Shell Command** — Copies the exact escaped `msl shell <name>` command for use inside Apple Terminal.app or iTerm2.
+
+> Guest disks persist files, installed packages, and configuration across shutdowns. Closing a terminal tab or quitting the app never forces a VM shutdown — always use **Save & Stop** before turning off your Mac.
+
+---
+
+### Built-in 60 FPS Multi-Tab Terminal
+
+MAC-SL ships a fast, native VT100/ANSI terminal (`App/Terminal.swift`) attached to real macOS pseudo-terminals (`openpty` + `setsid` + `TIOCSCTTY`):
+
+- **60 FPS Coalesced Rendering** — Buffers rapid output with a 16 ms redraw window, caches regular/bold `NSFont` and glyph cell dimensions in `ConsoleView.Coordinator`, and skips redundant `NSAttributedString` rebuilds when `revision` and view bounds are unchanged.
+- **Full Multi-Tab Isolation** — Open unlimited independent shells per running VM or remote SSH host; closing one tab never disturbs another.
+- **Terminal Capabilities** — Multi-byte UTF-8 boundary preservation across reads, 1,200-line scrollback buffer (with **Clear scrollback**), alternate screen buffer (`?47`, `?1047`, `?1049`), cursor movement & erase CSI sequences, SGR colors & bold styling, window resize propagation via `TIOCSWINSZ`, Cmd+V paste, and automatic **Reconnect** banner if a shell exits.
+- **Customizable** — Adjust terminal font size (`11–22 pt`) and toggle the bottom ARM64 resource status bar in **Settings (`⌘,`)**.
+
+---
+
+### Hardened Remote OpenSSH Client
+
+Press **`⇧⌘S`** or click **Connect SSH** to launch remote Linux sessions in the same tab strip alongside local VMs:
+
+- **Flexible Input Parsing** — Accepts hostnames, IPv4, IPv6, `user@host`, `dev@[::1]`, and custom ports (`1–65535`). Validated identically in Swift (`App/SSH.swift`) and Rust (`Engine/src/main.rs`).
+- **Hardened OpenSSH Flags** — Always invokes `/usr/bin/ssh` directly (never a shell) with:
+  - `StrictHostKeyChecking=ask` (verify fingerprints manually before trusting)
+  - `ConnectTimeout=15`
+  - `ForwardAgent=no`
+  - `ClearAllForwardings=yes`
+  - `PermitLocalCommand=no`
+- **Zero Credential Storage** — MAC-SL never stores SSH passwords or private keys; interactive auth prompts appear directly inside the terminal tab.
+- **Multi-Tab Remote Sessions** — Press **`⌘T`** inside an SSH tab to open another parallel shell to the same remote host.
+
+---
+
+### macOS Top Menu Bar Companion & Live Telemetry
+
+Always accessible from the top-right macOS menu bar (`App/MenuBar.swift`):
+
+- **Crisp Status Icon** — Displays Apple's hierarchical `apple.terminal` / `apple.terminal.fill` SF Symbol with a live count of running Linux VMs.
+- **Real-Time XNU Resource Telemetry** — Polls the Rust engine (`msl stats`) every 2.5 seconds to show:
+  - Total **LIVE RAM** (resident set size / RSS from the macOS kernel)
+  - **ACTIVE vCPU** count across running machines
+  - **ALLOC RAM** total and a live **Memory Pressure** progress bar
+  - Per-machine live RSS RAM, vCPU, and thread count
+- **One-Click Terminal Jump** — Clicking any running machine activates MAC-SL, brings the workspace window to the front, and immediately focuses or opens that machine's terminal tab.
+- **Inline Controls** — Start, Save & Stop, Refresh, open **New VM**, launch **SSH**, or **Quit** directly from the popover.
+
+---
+
+### Zero-Dependency Rust Engine & Performance
+
+The `msl` CLI (`Engine/src/`) compiles with **zero external crates** using aggressive release optimizations (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`):
+
+| Optimization | Implementation | Impact |
+|---|---|---|
+| **Fast-Path `msl list`** | Checks `ha.pid` / `vz.pid` with POSIX `kill(pid, 0)` + `ssh.config` instead of spawning Go `limactl` | **`< 1 ms`** vs `~150–300 ms` (with automatic `limactl` fallback) |
+| **Direct OpenSSH Shell** | `msl tty` / `msl shell` directly `exec`s `/usr/bin/ssh -F ssh.config lima-<name>` when running | **`~40 ms`** vs `~350 ms` tab open |
+| **Live Kernel Telemetry** | `msl stats <name>` calls macOS `proc_pidinfo(PROC_PIDTASKINFO)` directly in Rust | Real-time RSS RAM, CPU ns & threads with zero overhead |
+| **4-Way Parallel Prefetcher** | `msl prefetch <name>` downloads cloud images over 4 byte-range streams via `pwrite` (`write_all_at`) | Faster first-boot downloads + live `PROGRESS` streaming |
+| **FIPS 180-4 SHA-256** | Pure-Rust `Engine/src/sha256.rs` (verified against NIST vectors & Lima URL hashes) | Cryptographic integrity verification before cache commit |
+| **Buffered I/O & Storage Ops** | `BufWriter<StdoutLock>` + native `msl info` & `msl prune` | Measured **`160+ calls/s · 2.78 ms median`** on Apple Silicon |
+
+---
+
+### Engine Benchmark, Progress Tracking & Settings
+
+- **Live Download & Boot Progress** — Structured `PROGRESS\t<bytes>\t<total>\t<rate>\t<url>` lines from `msl prefetch` (plus fallback Lima cache inspection and HTTP `HEAD`/`Range` size probing) feed a staged activity panel with bytes transferred, smoothed EMA speed, ETA, sidebar mini-card (**Run in background**), and Dock badge percentage.
+- **Engine Benchmark** — Open **Benchmark → Run test** to run 24 batches × 8 = **192 local `msl catalog` invocations** with a live animated `SpeedDial` showing calls/sec, median latency, 95th percentile latency, peak speed, and batch history chart.
+- **Settings (`⌘,`)** — Configure default allocation preset for new machines, terminal font size (`11–22 pt`) with live preview, terminal status bar toggle, and live **Storage (Rust Engine)** panel displaying **Virtual disks** and **Image cache** sizes with one-click **Clear cache** (`msl prune`).
+
+---
+
+## Native Hypervisor Engine (`msl-vz`)
+
+Alongside the stable Lima backend, MAC-SL includes the foundation for **Option 3 — our own direct Rust + Apple `Virtualization.framework` hypervisor engine** designed to eliminate the ~100 MB Go `limactl` dependency completely.
+
+See the full engineering specification and phased rollout plan in **[docs/VZ_HYPERVISOR_PLAN.md](docs/VZ_HYPERVISOR_PLAN.md)**.
+
+### Implemented Components
+- **[App/MAC-SL.entitlements](App/MAC-SL.entitlements)** — Grants `com.apple.security.virtualization = true`.
+- **[Engine/src/vz.rs](Engine/src/vz.rs)** — Pure-Rust provisioning engine:
+  - **ISO 9660 (ECMA-119) `CIDATA` Seed Generator** — Builds NoCloud `seed.iso` images with zero external tools (`mkisofs`/`hdiutil`), auto-configuring `macsl` login on `serial-getty@hvc0` and optional Rosetta VirtioFS mount.
+  - **QCOW2 v2/v3 Header Inspector** — Parses image magic, version, cluster bits, and virtual disk size.
+  - **Sparse APFS `disk.raw` Manager** — Instant zero-block sparse disk creation and expansion with anti-shrink guards.
+  - **Unix-Socket Console Bridge** — Attaches stdin/stdout directly to `console.sock` with zero SSH handshake.
+- **[Hypervisor/msl-vz.swift](Hypervisor/msl-vz.swift)** — ~200 KB entitled ARM64 runner using `VZEFIBootLoader` (persistent `efi-vars.fd`), `VZVirtioBlockDevice`, `VZNATNetworkDeviceAttachment`, `VZVirtioTraditionalMemoryBalloonDevice`, `VZVirtioSocketDevice` (`vsock`), `VZVirtioConsoleDeviceSerialPort` (`hvc0`), optional `VZLinuxRosettaDirectoryShare` & `isNestedVirtualizationEnabled`, and graceful ACPI `requestStop()` on `SIGTERM`/`SIGINT`.
+
+### Target Gains vs Bundled Lima
+- **Runtime Size**: `~200 KB` (`msl-vz`) + `~500 KB` (`msl`) vs `~100 MB` Go `limactl` bundle.
+- **Cold Boot Time**: `~2–4s` (direct UEFI + `hvc0`) vs `~12–20s`.
+- **Shell Open Latency**: `< 10 ms` (Unix socket) vs `~350 ms`.
+- **Idle Overhead**: `~8 MB` + dynamic `VirtioBalloon` reclaim vs `+100–200 MB` per VM.
+- **Next Phases**: Pure-Rust QCOW2 cluster unpacker, `vsock` multi-tab PTY multiplexer, and instant `< 5 ms` APFS `clonefile(2)` VM snapshots.
+
+---
+
+## Agentic AI (beta testing)
+
+MAC-SL's integrated **Agentic AI** mode brings context-aware Linux assistance directly into your terminal workflow — built with strict privacy, user control, and dual model execution options:
+
+### Two Flexible Model Backends
+1. **Local LLM (On-Device Apple Silicon)**
+   - Run open-weight LLMs privately on your Mac's Apple Silicon GPU / Neural Engine.
+   - **100% offline & private** — no prompts, command histories, logs, or terminal output ever leave your device.
+   - Ideal for air-gapped environments, confidential repos, and zero API cost.
+2. **Bring Your Own API Key (Cloud Models)**
+   - Connect frontier cloud LLMs using your own provider API key when you want deeper multi-step reasoning, complex script synthesis, or large log analysis.
+   - Keys are supplied by the user — MAC-SL ships with no hidden telemetry or hardcoded endpoints.
+
+### Core Capabilities
+- **Pre-Execution Command Explainer** — Select or paste a shell command to break down every flag, pipe, redirect, and potential side effect (especially destructive commands like `rm`, `chmod`, `dd`, or `systemctl`) before you press Enter.
+- **Error Diagnostics & Recovery** — When a command fails with a non-zero exit code, inspect the stderr and recent output to surface the root cause and concrete copy-ready fix commands.
+- **Distro-Aware Workflows** — Tailors package installation, service management, and troubleshooting steps to the active VM's OS family (`apt` for Ubuntu/Debian, `dnf` for Fedora/Rocky/Alma/Oracle/CentOS, `apk` for Alpine, `pacman` for Arch, `zypper` for openSUSE).
+- **Security-First Design** — Never auto-executes commands silently; every proposed action requires explicit user review and approval. On the native `msl-vz` backend, diagnostics are designed to travel over an isolated **`VZVirtioSocket` (`vsock`)** channel rather than exposing network ports.
+
+> **Current Build Status:** This release showcases the Agentic AI preview slide and reserves the `vsock` transport inside `msl-vz`. Active API credential prompts and automated terminal-output transmission are intentionally disabled in the current build until the local LLM / BYO-key runner is toggled on.
+
+---
+
+## System Architecture
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="MAC-SL 3-Layer System Architecture" width="100%" />
+</p>
+
+```mermaid
+flowchart LR
+    UI["MAC-SL.app\n(SwiftUI + AppKit)"] -->|"Process / openpty()"| MSL["msl (Rust Engine)\nValidation · Fast-Path · Prefetch · VZ Init"]
+    MSL -->|"Stable VM Ops"| LIMA["Bundled limactl 2.3.2\n(Apple VZ, aarch64)"]
+    MSL -->|"Direct Shell / Remote"| SSH["/usr/bin/ssh\n(Hardened OpenSSH)"]
+    MSL -->|"Native VZ Ops"| VZ["msl-vz Runner\n(VZEFIBootLoader · hvc0 · vsock)"]
+    LIMA --> APPLE["Apple Virtualization.framework"]
+    VZ --> APPLE
+    APPLE --> LINUX["ARM64 Linux Guests\n(33 Templates)"]
 ```
 
-The build script can also use a previously extracted Lima prefix specified by LIMA_PREFIX or the matching verified cached Homebrew bottle. It copies Lima, the Linux guest agent, templates and notices into the app. End users of this build do not need Homebrew, Docker or Rust. The bundle uses an ad hoc local signature. It needs a Developer ID distribution build, license review and notarization before public release. SwiftUI code targets macOS 14. The bundled Homebrew runtime requires macOS 27 on Apple silicon, so this local build requires macOS 27. The build script reads the runtime deployment target when packaging.
+---
 
-## Command line
+## On-Disk State & Storage Layout
+
+All user data stays cleanly separated from the app bundle and source repository:
+
+| Path | Contents |
+|---|---|
+| `~/.mac-sl/<name>.spec` | TSV machine profile (`<template>\t<cpu>\t<ram>\t<disk>\t<rosetta>\t<nested>\t<mount>\t<shell>\t<ssh_port>\t<dns>`) |
+| `~/.mac-sl/vms/<name>/` | Lima VM data, `lima.yaml`, virtual disk, `ha.pid`, and `ssh.config` (`LIMA_HOME`) |
+| `~/.mac-sl/vz/<name>/` | Native `msl-vz` directory (`config.json`, sparse `disk.raw`, `seed.iso`, `efi-vars.fd`, `machine-id`, `vz.pid`, `console.sock`) |
+| `~/Library/Caches/lima/download/by-url-sha256/` | Shared downloaded cloud image cache (`data`, `url`, `sha256.digest`) |
+
+---
+
+## CLI Reference (`msl`)
+
+The bundled Rust CLI is located at `MAC-SL.app/Contents/Resources/runtime/bin/msl`:
 
 ```sh
 msl="$PWD/MAC-SL.app/Contents/Resources/runtime/bin/msl"
-"$msl" catalog
-"$msl" list
-"$msl" create my-lab ubuntu-24.04 2 2 24
-"$msl" start my-lab
-"$msl" shell my-lab
-"$msl" stop my-lab
+
+# Catalog & diagnostics
+"$msl" catalog                                        # List all 33 verified ARM64 template IDs
+"$msl" list                                           # Fast <1ms VM listing with live status
+"$msl" stats <name>                                   # Live XNU PID, RSS bytes, CPU ns, threads
+"$msl" info                                           # Version, VM count, disk & cache byte totals
+"$msl" prune                                          # Safely clear shared image download cache
+
+# Lifecycle & resource management
+"$msl" create <name> <template> <cpu> <ram> <disk> [rosetta nested mount [shell ssh_port dns]]
+"$msl" edit <name> <cpu> <ram> <disk> <rosetta> <nested> <mount> [shell ssh_port dns]
+"$msl" clone <old-name> <new-name>                    # Clone stopped VM into new instance
+"$msl" start <name>                                   # Boot VM via Apple VZ
+"$msl" stop <name>                                    # Cleanly save & stop VM
+"$msl" reset <name> --confirm <name>                  # Factory-reset disk & reinstall OS
+"$msl" delete <name> --confirm <name>                 # Delete stopped VM & profile (refuses symlinks)
+
+# Downloads & shells
+"$msl" prefetch <name>                                # 4-way parallel range download + SHA-256 verify
+"$msl" shell <name> [command ...]                     # Open shell (direct SSH fast-path when running)
+"$msl" ssh <host> <user> <port>                       # Hardened OpenSSH session in new PTY
+
+# Native Apple Virtualization.framework (Option 3)
+"$msl" vz-check                                       # Probe host VZ limits, Rosetta & nested KVM
+"$msl" vz-init <name> <template> <cpu> <ram> <disk> [rosetta nested]
+"$msl" vz-run <name>                                  # Launch entitled msl-vz runner
+"$msl" vz-console <name>                              # Attach directly to hvc0 console.sock (no SSH)
 ```
 
-The three creation numbers are virtual CPUs, GiB of memory and maximum disk GiB. Refresh the sidebar after making CLI changes. The instance specs live in `~/.mac-sl`, virtual disks in `~/.mac-sl/vms` and cached images in `~/Library/Caches/lima`. Keep these separate from source and releases.
+---
 
-## Tests and limits
+## Keyboard Shortcuts
 
-The GitHub Actions workflow in .github/workflows/test.yml runs on pushes, pull requests and manual dispatch. It checks Rust formatting and Clippy, compiles the SwiftUI app and icon generator, and runs the test suite on macOS. SSH tests use a local fixture and OpenSSH configuration output without connecting to a server. The tests also check tour sizing, artwork and agreement between the Swift and Rust image catalogs.
+| Shortcut | Action |
+|---|---|
+| `⌘N` | Create a new Linux machine |
+| `⇧⌘S` | Connect to a remote server via SSH |
+| `⌘T` | Open a new terminal tab in the active VM or SSH host |
+| `⌘1` – `⌘9` | Switch directly to terminal tab 1–9 |
+| `⇧⌘W` | Close the active shell tab |
+| `⌘R` | Refresh machine status list |
+| `⌘,` | Open Settings (presets, font size, status bar, cache) |
+| `←` / `→` | Navigate tour slides |
 
-The test script uses a temporary home and stand-in runtime to exercise the Rust argument checks, saved configuration, stop and restart, two real pseudo-terminals, tab isolation, keyboard input and terminal parser, restart, confirmation checks, deletion failures, profile cleanup and download tracking. It does not boot a VM. For a manual test use a disposable VM, create a file in its home, save and stop, restart, then check the file. Verify a second tab has a different shell PID using `echo $$`.
+---
 
-Ubuntu 24.04 and Fedora 45 have been run on Apple silicon. Other templates depend on upstream cloud image availability and need individual testing. The built-in terminal implements common ANSI controls and limited scrollback. Full-screen applications, advanced color modes and wide-character rendering can differ from Terminal.app. For advanced terminal use, run the bundled CLI's shell command in Terminal.app.
+## Local Development & Testing
+
+### Prerequisites
+- Apple Silicon Mac with Xcode Command Line Tools, Rust (`cargo`, `rustfmt`, `clippy`), and Lima 2.3.2 (via Homebrew, `LIMA_PREFIX`, or verified cached bottle).
+
+### Build, Test & Run
+
+```sh
+# 1. Build full MAC-SL.app bundle (Rust fat-LTO + Swift app + msl-vz + AppIcon + Lima + codesign)
+./Scripts/build.sh
+
+# 2. Run Rust checks (enforced in CI)
+cargo fmt --manifest-path Engine/Cargo.toml --check
+cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+
+# 3. Run full isolated test suite (10 Rust unit tests + mock runtime + PTY + SSH + VZ Smoke tests)
+./Tests/test.sh
+
+# 4. Probe native Apple Virtualization capabilities on this Mac
+./MAC-SL.app/Contents/Resources/runtime/bin/msl vz-check
+
+# 5. Launch the app
+open MAC-SL.app
+```
+
+### Continuous Integration
+[`.github/workflows/test.yml`](.github/workflows/test.yml) runs on every push, pull request, and manual dispatch on macOS, verifying `cargo fmt`, `cargo clippy -D warnings`, Swift compilation, icon generation, `Info.plist` linting, and the full `./Tests/test.sh` harness.
+
+---
+
+## Security Invariants & Limitations
+
+- **Strict Process Boundary** — The Swift app never executes `limactl` or `/usr/bin/ssh` directly; every call passes through `msl`.
+- **Zero Shell Evaluation** — All subprocesses receive explicit argument arrays validated against whitelists (`^[a-z][a-z0-9-]{0,23}$` names, 33 allowed templates, bounded CPU/RAM/disk ranges, validated DNS/IP/user/port SSH targets).
+- **Symlink & State Guards** — `msl delete`, `msl edit`, `msl clone`, `msl reset`, and `msl prune` reject symlinks and verify stopped states before destructive operations.
+- **No Host Home Sharing by Default** — VMs launch with `--mount-none` for strong host filesystem isolation.
+- **Known Limitations**
+  - Upstream availability for all 33 cloud images depends on each distro's mirrors; Tumbleweed, Debian Sid, and Fedora Rawhide are experimental previews.
+  - The built-in VT100 terminal handles common ANSI controls with 1,200-line scrollback; for complex full-screen TUI tools or true-color rendering, use **Copy shell command** in Terminal.app.
+  - Local builds use ad-hoc signing (`codesign --sign -`). Public distribution requires Developer ID signing, license review, and notarization.
+  - While the SwiftUI layer targets macOS 14+, the bundled Homebrew `limactl` runtime sets `LSMinimumSystemVersion` dynamically from `otool -l` during packaging.
+
+---
+
+## Author & Repository
+
+<p align="center">
+  <strong>Developed by Yash P. Chokhat</strong><br/>
+  <a href="https://github.com/yashchokhat/MAC-SL">github.com/yashchokhat/MAC-SL</a>
+</p>

@@ -59,11 +59,55 @@ struct MainButton: ButtonStyle {
     .animation(.smooth(duration: 0.16), value: configuration.isPressed)
   }
 }
+struct BrandLogo: View {
+  var width: CGFloat = 112
+  var body: some View {
+    let h = width * 0.72
+    let topH = h * 0.56
+    let midH = h * 0.145
+    let botH = h * 0.135
+    let gap = h * 0.055
+    VStack(spacing: gap) {
+      ZStack {
+        RoundedRectangle(cornerRadius: topH * 0.24, style: .continuous)
+          .fill(
+            LinearGradient(
+              colors: [Color(hex: 0x0C1522), Color(hex: 0x070D16)],
+              startPoint: .topLeading, endPoint: .bottomTrailing))
+        RoundedRectangle(cornerRadius: topH * 0.24, style: .continuous)
+          .strokeBorder(Color.neon, lineWidth: max(1.4, width * 0.022))
+        HStack(spacing: 0) {
+          Text("MAC-").foregroundStyle(.white)
+          Text("SL").foregroundStyle(Color.neon)
+        }
+        .font(.system(size: topH * 0.48, weight: .heavy, design: .rounded))
+        .tracking(-0.4)
+      }
+      .frame(width: width, height: topH)
+      .shadow(color: Color.neon.opacity(0.24), radius: width * 0.08, y: 2)
+
+      RoundedRectangle(cornerRadius: midH * 0.45, style: .continuous)
+        .fill(Color(hex: 0x162436))
+        .overlay(
+          RoundedRectangle(cornerRadius: midH * 0.45, style: .continuous)
+            .strokeBorder(Color.neon.opacity(0.32), lineWidth: max(0.8, width * 0.008)))
+        .frame(width: width * 0.84, height: midH)
+
+      RoundedRectangle(cornerRadius: botH * 0.45, style: .continuous)
+        .fill(Color(hex: 0x1E3048))
+        .overlay(
+          RoundedRectangle(cornerRadius: botH * 0.45, style: .continuous)
+            .strokeBorder(Color.neon.opacity(0.20), lineWidth: max(0.7, width * 0.007)))
+        .frame(width: width * 0.68, height: botH)
+    }
+    .accessibilityLabel("MAC-SL")
+  }
+}
+
 struct Brand: View {
   var scale: CGFloat = 1
   var body: some View {
-    Asset(name: "Stack", size: 58 * scale)
-      .accessibilityLabel("MAC-SL")
+    BrandLogo(width: 96 * scale)
   }
 }
 struct DistroIcon: View {

@@ -445,8 +445,8 @@ struct Tour: View {
 
   func loadingStage(_ k: CGFloat) -> some View {
     let s = min(1.2, k)
-    return VStack(spacing: 24 * s) {
-      Asset(name: "Stack", size: 120 * s)
+    return VStack(spacing: 28 * s) {
+      BrandLogo(width: 156 * s)
       ProgressView()
         .progressViewStyle(.circular)
         .controlSize(.regular)
