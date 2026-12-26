@@ -1,0 +1,571 @@
+import SwiftUI
+
+struct Actions: View {
+  @ObservedObject var store: Workspace
+  let vm: Machine
+  var body: some View {
+    if vm.running {
+      if let tab = store.active, tab.machine == vm.id {
+        Button("Clear scrollback", systemImage: "eraser") { tab.clearHistory() }
+      }
+      Button("New terminal", systemImage: "plus") { store.open(vm.id) }
+      Divider()
+      ForEach([MachineAction.stop, .restart]) { action in
+        Button(action.rawValue, systemImage: action.icon) {
+          store.dialog = Confirmation(action: action, machine: vm)
+        }
+        .disabled(store.busy != nil || store.refreshing)
+      }
+    } else {
+      Button("Start Linux", systemImage: "play") { store.launch(vm.id) }.disabled(
+        store.busy != nil || store.refreshing)
+    }
+    Button("Copy shell command", systemImage: "doc.on.doc") {
+      let path = Engine.url.path.replacingOccurrences(of: "'", with: "'\\''")
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString("'\(path)' shell \(vm.id)", forType: .string)
+      store.notify("Shell command copied")
+    }
+    Divider()
+    Button("Delete machine…", systemImage: "trash") {
+      store.dialog = Confirmation(action: .delete, machine: vm)
+    }.disabled(store.busy != nil || store.refreshing)
+  }
+}
+struct Sidebar: View {
+  @ObservedObject var store: Workspace
+  @ViewState private var query = ""
+  var body: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      Brand().padding(.horizontal, 6).padding(.top, 8)
+      Button {
+        store.select(nil)
+      } label: {
+        HStack {
+          Image(systemName: "plus").fontWeight(.semibold)
+          Text("New machine").fontWeight(.semibold)
+          Spacer()
+          Text("⌘N").font(.caption).foregroundStyle(Color.muted)
+        }.padding(.horizontal, 13).frame(height: 40).glass(10, 0.075)
+      }.keyboardShortcut("n")
+      HStack {
+        Cap("Machines")
+        Spacer()
+        if store.refreshing {
+          ProgressView().controlSize(.small)
+        } else {
+          Button {
+            Task { await store.refresh() }
+          } label: {
+            Image(systemName: "arrow.clockwise")
+          }.disabled(store.busy != nil).help("Refresh machines").keyboardShortcut("r")
+        }
+      }.padding(.horizontal, 7).foregroundStyle(Color.muted)
+      if store.machines.count > 4 || !query.isEmpty {
+        HStack {
+          Image(systemName: "magnifyingglass")
+          TextField("Find machine", text: $query).textFieldStyle(.plain)
+          if !query.isEmpty {
+            Button {
+              query = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+            }
+          }
+        }.padding(9).glass(9, 0.04)
+      }
+      ScrollView {
+        VStack(spacing: 7) {
+          if store.machines.isEmpty && !store.refreshing {
+            Text("No machines yet").foregroundStyle(Color.muted).frame(
+              maxWidth: .infinity, alignment: .leading
+            ).padding(8)
+          }
+          ForEach(
+            store.machines.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
+          ) { m in
+            Button {
+              store.select(m.id)
+            } label: {
+              HStack(spacing: 10) {
+                DistroIcon(d: m.distro).scaleEffect(0.9)
+                VStack(alignment: .leading, spacing: 5) {
+                  Text(m.id).fontWeight(.semibold).lineLimit(1)
+                  Text(m.distro.name + " " + m.distro.version).font(.caption).lineLimit(1)
+                    .foregroundStyle(Color.muted)
+                }
+                Spacer(minLength: 2)
+                Circle().fill(m.running ? Color.neon : .white.opacity(0.32)).frame(
+                  width: 7, height: 7
+                )
+                .shadow(color: m.running ? Color.neon : .clear, radius: 4).accessibilityLabel(
+                  m.status)
+              }.padding(10).modifier(Highlight(active: store.selected == m.id))
+            }.contextMenu { Actions(store: store, vm: m) }.help("\(m.id) · \(m.status)")
+          }
+        }.padding(1)
+      }.scrollIndicators(.hidden)
+      if let job = store.busy, store.minimized {
+        Button {
+          store.minimized = false
+        } label: {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text(job.name).lineLimit(1).bold()
+              Spacer()
+              Image(systemName: "arrow.up.left.and.arrow.down.right")
+            }
+            Text(job.label).font(.caption).foregroundStyle(Color.muted)
+            if let transfer = job.download {
+              HStack {
+                Text(transfer.indicator).fontWeight(.bold).foregroundStyle(Color.neon)
+                Spacer()
+                if let speed = transfer.speed { Text(speed).font(.caption) }
+              }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            }
+            ProgressView(value: job.download?.fraction).progressViewStyle(.linear)
+          }.padding(12).modifier(Highlight(active: true))
+        }.help("Show progress")
+      }
+      Divider()
+      VStack(alignment: .leading, spacing: 16) {
+        Button {
+          store.benchmark = true
+        } label: {
+          Label("Benchmark", systemImage: "speedometer")
+        }.disabled(store.busy != nil)
+        Button {
+          store.settings = true
+        } label: {
+          Label("Settings", systemImage: "gearshape")
+        }
+        Button {
+          store.showTour = true
+        } label: {
+          Label("About MAC-SL", systemImage: "info.circle")
+        }.disabled(store.busy != nil)
+      }.padding(.horizontal, 8).padding(.bottom, 6).foregroundStyle(.white.opacity(0.8))
+    }.padding(14).frame(width: 216).navigationGlass(23).padding(.leading, 12).padding(.vertical, 12)
+  }
+}
+struct Resource: View {
+  let name: String, icon: String, unit: String
+  @Binding var value: Int
+  let maxValue: Int, minValue: Int, step: Int
+  var body: some View {
+    VStack(alignment: .leading, spacing: 13) {
+      Label(name, systemImage: icon).foregroundStyle(Color.muted).font(
+        .system(size: 12, weight: .medium))
+      HStack {
+        Text("\(value) \(unit)").monospacedDigit().font(.system(size: 16, weight: .semibold))
+        Spacer(minLength: 3)
+        Stepper(name, value: $value, in: minValue...maxValue, step: step).labelsHidden()
+      }
+    }.padding(15).frame(maxWidth: .infinity, alignment: .leading).glass(14, 0.055)
+  }
+}
+struct Setup: View {
+  @ObservedObject var store: Workspace
+  @ViewState private var distro = Distro.all[0]
+  @ViewState private var name = "ubuntu"
+  @ViewState private var cpu = 2
+  @ViewState private var ram = 2
+  @ViewState private var disk = 24
+  @ViewState private var edited = false
+  @ViewState private var initialized = false
+  @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
+  private let maxCPU = min(32, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
+  private let maxRAM = min(
+    64, max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) * 3 / 4))
+  var valid: Bool {
+    name.range(of: "^[a-z][a-z0-9-]{0,23}$", options: .regularExpression) != nil
+      && !store.machines.contains { $0.id == name }
+  }
+  func suggest() {
+    guard !edited else { return }
+    let base = distro.id.components(separatedBy: "-")[0]
+    var n = 1
+    name = base
+    while store.machines.contains(where: { $0.id == name }) {
+      n += 1
+      name = "\(base)-\(n)"
+    }
+  }
+  func apply(_ p: Profile) {
+    cpu = min(maxCPU, p.sizes.0)
+    ram = min(maxRAM, p.sizes.1)
+    disk = p.sizes.2
+  }
+  var choices: some View {
+    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10)
+    {
+      ForEach(Distro.all) { d in
+        Button {
+          distro = d
+          suggest()
+        } label: {
+          HStack(spacing: 10) {
+            DistroIcon(d: d).foregroundStyle(d == distro ? Color.neon : .white)
+            VStack(alignment: .leading, spacing: 4) {
+              Text(d.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+              Text(d.version).font(.caption).foregroundStyle(Color.muted)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: d == distro ? "checkmark.circle.fill" : "circle").foregroundStyle(
+              d == distro ? Color.neon : .white.opacity(0.2))
+          }.padding(.horizontal, 13).frame(height: 64).modifier(Highlight(active: d == distro))
+        }.accessibilityAddTraits(d == distro ? .isSelected : [])
+      }
+    }
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          HStack {
+            Text("New machine").font(.system(size: 28, weight: .bold))
+            Spacer()
+            Label("ARM64", systemImage: "cpu").font(.system(size: 12, design: .monospaced))
+              .foregroundStyle(Color.muted)
+          }
+          VStack(alignment: .leading, spacing: 12) {
+            Cap("Linux distribution")
+            choices
+          }
+          VStack(alignment: .leading, spacing: 10) {
+            Cap("Machine name")
+            TextField(
+              "my-linux",
+              text: Binding(
+                get: { name },
+                set: {
+                  name = $0
+                  edited = true
+                })
+            ).textFieldStyle(.plain).padding(.horizontal, 14).frame(height: 40).glass(10, 0.055)
+            if !valid {
+              Label(
+                store.machines.contains { $0.id == name }
+                  ? "That name is already in use."
+                  : "Use 1–24 lowercase letters, digits or hyphens. Start with a letter.",
+                systemImage: "exclamationmark.circle"
+              ).foregroundStyle(Color.neon)
+            }
+          }
+          VStack(spacing: 12) {
+            HStack {
+              Cap("Resources")
+              Spacer()
+              ForEach(Profile.allCases, id: \.rawValue) { p in
+                let active = (cpu, ram, disk) == p.sizes
+                Button {
+                  apply(p)
+                } label: {
+                  Text(p.rawValue).font(.system(size: 12, weight: .medium)).padding(.horizontal, 10)
+                    .frame(height: 28).foregroundStyle(active ? Color.neon : Color.muted)
+                    .background(
+                      active ? Color.neon.opacity(0.15) : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 8))
+                }.help("\(p.sizes.0) vCPU · \(p.sizes.1) GiB RAM · \(p.sizes.2) GiB disk")
+              }
+            }
+            HStack(spacing: 10) {
+              Resource(
+                name: "CPU", icon: "cpu", unit: cpu == 1 ? "core" : "cores", value: $cpu,
+                maxValue: maxCPU, minValue: 1, step: 1)
+              Resource(
+                name: "Memory", icon: "memorychip", unit: "GiB", value: $ram, maxValue: maxRAM,
+                minValue: 1, step: 1)
+              Resource(
+                name: "Disk limit", icon: "internaldrive", unit: "GiB", value: $disk, maxValue: 256,
+                minValue: 8, step: 8)
+            }
+          }
+        }.padding(.horizontal, 32).padding(.vertical, 24).frame(maxWidth: 1000).frame(
+          maxWidth: .infinity)
+      }
+      Divider()
+      HStack {
+        Label("Internet required for the first download", systemImage: "arrow.down.circle").font(
+          .system(size: 12)
+        ).foregroundStyle(Color.muted)
+        Spacer()
+        Button {
+          store.launch(name, create: [distro.id, String(cpu), String(ram), String(disk)])
+        } label: {
+          Label("Start Linux", systemImage: "play.fill")
+        }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
+          .keyboardShortcut(.defaultAction)
+      }.padding(.horizontal, 32).padding(.vertical, 17)
+    }.onAppear {
+      if !initialized {
+        apply(Profile(rawValue: preset) ?? .balanced)
+        initialized = true
+      }
+      suggest()
+    }.onChange(of: store.machines.count) { _, _ in suggest() }.onChange(of: preset) { _, value in
+      apply(Profile(rawValue: value) ?? .balanced)
+    }
+  }
+}
+struct Overview: View {
+  @ObservedObject var store: Workspace
+  let vm: Machine
+  func metric(_ label: String, _ icon: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Label(label, systemImage: icon).foregroundStyle(Color.muted)
+      Text(value).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+    }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+  }
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 23) {
+        HStack {
+          Cap("Machine overview")
+          Spacer()
+          Menu {
+            Actions(store: store, vm: vm)
+          } label: {
+            Image(systemName: "ellipsis").frame(width: 34, height: 30).glass(9)
+          }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Machine actions")
+          .accessibilityLabel("Machine actions")
+        }
+        HStack(spacing: 0) {
+          VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 7) {
+              Circle().fill(vm.running ? Color.neon : .white.opacity(0.5)).frame(
+                width: 7, height: 7)
+              Text(vm.status).font(.system(size: 12, weight: .medium)).foregroundStyle(
+                vm.running ? Color.neon : Color.muted)
+            }
+            Text(vm.id).font(.system(size: 36, weight: .bold)).lineLimit(1).minimumScaleFactor(0.55)
+            Text(vm.distro.name + " " + vm.distro.version + "  ·  ARM64").foregroundStyle(
+              Color.muted)
+            Button {
+              if vm.running { store.open(vm.id) } else { store.launch(vm.id) }
+            } label: {
+              Label(
+                vm.running ? "Open terminal" : "Start Linux",
+                systemImage: vm.running ? "terminal" : "play.fill")
+            }.buttonStyle(MainButton()).disabled(
+              store.refreshing || store.busy?.name == vm.id || (!vm.running && store.busy != nil)
+            ).padding(.top, 9)
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26)
+          MachineArt().frame(maxWidth: 410).frame(height: 222)
+        }.frame(minHeight: 232).background(
+          LinearGradient(
+            colors: [Color.white.opacity(0.055), Color.neon.opacity(0.04)], startPoint: .leading,
+            endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18)
+        ).glass(18, 0.012).clipShape(RoundedRectangle(cornerRadius: 18))
+        Cap("Allocated resources")
+        HStack(spacing: 0) {
+          metric("CPU", "cpu", "\(vm.cpu) vCPU")
+          Divider().frame(height: 40)
+          metric("Memory", "memorychip", "\(vm.ram) GiB")
+          Divider().frame(height: 40)
+          metric("Disk limit", "internaldrive", "\(vm.disk) GiB")
+        }.glass(14, 0.042)
+        HStack {
+          if vm.running {
+            Button {
+              store.dialog = Confirmation(action: .stop, machine: vm)
+            } label: {
+              Label("Save & Stop", systemImage: "stop.fill")
+            }
+            Button {
+              store.dialog = Confirmation(action: .restart, machine: vm)
+            } label: {
+              Label("Restart", systemImage: "arrow.clockwise")
+            }
+          } else {
+            Label("Files and packages persist between boots.", systemImage: "checkmark.shield")
+              .font(.system(size: 12)).foregroundStyle(Color.muted)
+          }
+          Spacer()
+          Button {
+            store.dialog = Confirmation(action: .delete, machine: vm)
+          } label: {
+            Label("Delete machine…", systemImage: "trash")
+          }
+        }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
+      }.padding(32).frame(maxWidth: 1000).frame(maxWidth: .infinity)
+    }
+  }
+}
+struct MachineView: View {
+  @ObservedObject var store: Workspace
+  let vm: Machine
+  @AppStorage("showStatus") private var status = true
+  var body: some View {
+    if let tab = store.active {
+      VStack(spacing: 14) {
+        HStack(spacing: 12) {
+          DistroIcon(d: vm.distro)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(vm.id).font(.headline)
+            Text(vm.distro.name + " " + vm.distro.version).font(.caption).foregroundStyle(
+              Color.muted)
+          }
+          Spacer()
+          Button {
+            store.current = nil
+          } label: {
+            Label("Overview", systemImage: "square.grid.2x2")
+          }.buttonStyle(QuietButton())
+          Button {
+            store.dialog = Confirmation(action: .stop, machine: vm)
+          } label: {
+            Label("Save & Stop", systemImage: "stop.fill")
+          }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
+          Menu {
+            Actions(store: store, vm: vm)
+          } label: {
+            Image(systemName: "ellipsis").frame(width: 35, height: 34).glass(9)
+          }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(
+            "Machine actions")
+        }
+        TerminalPane(session: tab).id(tab.id)
+        if status {
+          HStack {
+            Label("ARM64", systemImage: "cpu").foregroundStyle(Color.neon)
+            Spacer()
+            Text("\(vm.cpu) vCPU   /   \(vm.ram) GiB RAM   /   \(vm.disk) GiB disk")
+          }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
+        }
+      }.padding(.horizontal, 20).padding(.bottom, 17).padding(.top, 8)
+    } else {
+      Overview(store: store, vm: vm)
+    }
+  }
+}
+struct TabStrip: View {
+  @ObservedObject var store: Workspace
+  var body: some View {
+    HStack {
+      ScrollViewReader { proxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(store.tabs) { tab in
+              HStack(spacing: 12) {
+                Button {
+                  store.focus(tab)
+                } label: {
+                  Label("\(tab.machine) · \(tab.index)", systemImage: "terminal")
+                }
+                Button {
+                  store.close(tab)
+                } label: {
+                  Image(systemName: "xmark").font(.caption)
+                }.help("Close shell")
+              }.padding(.horizontal, 12).frame(height: 32)
+                .foregroundStyle(store.current == tab.id ? Color.neon : Color.muted)
+                .modifier(Highlight(active: store.current == tab.id)).id(tab.id)
+            }
+          }.padding(1)
+        }.onChange(of: store.current) { _, id in if let id { proxy.scrollTo(id) } }
+      }
+      Menu {
+        ForEach(store.machines.filter(\.running)) { vm in
+          Button("New shell in \(vm.id)") { store.open(vm.id) }
+        }
+        Divider()
+        Button("New environment") { store.select(nil) }
+      } label: {
+        Image(systemName: "plus")
+      }.menuStyle(.borderlessButton).fixedSize().help("Open another shell")
+    }.padding(.horizontal, 12).padding(.vertical, 7).navigationGlass(18).padding(.horizontal, 18)
+      .padding(.vertical, 10)
+  }
+}
+struct Root: View {
+  @Environment(\.accessibilityReduceMotion) var reduced
+  var motion: Animation? { reduced ? nil : .smooth(duration: 0.26) }
+  var change: AnyTransition { reduced ? .identity : .opacity.combined(with: .offset(y: 7)) }
+  @ObservedObject var store: Workspace
+  var body: some View {
+    ZStack {
+      Sky(tour: store.showTour)
+      if store.showTour {
+        Tour(store: store)
+      } else {
+        HStack(spacing: 0) {
+          Sidebar(store: store)
+          VStack(spacing: 0) {
+            if !store.tabs.isEmpty {
+              TabStrip(store: store).transition(change)
+            }
+            if let vm = store.focused {
+              MachineView(store: store, vm: vm).id(vm.id).transition(change)
+            } else {
+              Setup(store: store).transition(change)
+            }
+          }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.disabled(store.busy != nil && !store.minimized)
+          .animation(motion, value: store.selected)
+          .animation(motion, value: store.tabs.count)
+      }
+      if let job = store.busy, !store.minimized {
+        Color.black.opacity(0.76).ignoresSafeArea()
+        ActivityPanel(job: job) { store.minimized = true }.id(job.id).transition(change)
+      }
+    }.frame(minWidth: 920, minHeight: 660).preferredColorScheme(.dark).tint(Color.neon).buttonStyle(
+      .plain
+    )
+    .animation(motion, value: store.minimized)
+    .animation(motion, value: store.busy?.id)
+    .animation(motion, value: store.showTour)
+    .onChange(of: store.busy?.download?.badge) { _, value in NSApp.dockTile.badgeLabel = value }
+    .overlay(alignment: .bottom) {
+      if let message = store.notice {
+        Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(Color.neon).padding(13)
+          .background(.black, in: Capsule()).glass(22).padding(.bottom, 20).allowsHitTesting(false)
+      }
+    }
+    .sheet(item: $store.dialog) { request in ConfirmPanel(store: store, request: request) }
+    .sheet(isPresented: $store.benchmark) { BenchmarkPanel(store: store) }
+    .sheet(isPresented: $store.settings) { Preferences() }
+    .alert(
+      "MAC-SL",
+      isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })
+    ) {
+      Button("OK") { store.error = nil }
+    } message: {
+      Text(store.error ?? "")
+    }
+    .task { await store.refresh() }
+  }
+}
+@main struct MacSLApp: App {
+  @StateObject var store = Workspace()
+  var body: some Scene {
+    Window("MAC-SL", id: "workspace") { Root(store: store) }
+      .windowStyle(.hiddenTitleBar).defaultSize(width: 1060, height: 746)
+      .commands {
+        CommandGroup(replacing: .appSettings) {
+          Button("Settings…") { store.settings = true }.keyboardShortcut(",").disabled(
+            store.dialog != nil || store.busy != nil)
+        }
+        CommandMenu("Tabs") {
+          ForEach(1...9, id: \.self) { n in
+            Button("Select tab \(n)") {
+              if store.tabs.count >= n { store.focus(store.tabs[n - 1]) }
+            }.keyboardShortcut(KeyEquivalent(Character(String(n))), modifiers: .command)
+              .disabled(
+                store.tabs.count < n || store.showTour || store.dialog != nil || store.benchmark
+                  || store.settings || (store.busy != nil && !store.minimized))
+          }
+        }
+        CommandGroup(after: .newItem) {
+          Button("New Linux tab") { if let vm = store.focused { store.open(vm.id) } }
+            .keyboardShortcut("t").disabled(
+              store.focused?.running != true || store.busy?.name == store.selected || store.showTour
+                || store.dialog != nil)
+          Button("Close shell") { if let t = store.active { store.close(t) } }.keyboardShortcut(
+            "w", modifiers: [.command, .shift]
+          ).disabled(store.active == nil || store.dialog != nil)
+        }
+      }
+  }
+}

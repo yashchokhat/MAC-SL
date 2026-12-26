@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build/{cache,vendor}
+if [[ ! -x .build/vendor/bin/limactl ]]; then
+  source_dir="${LIMA_PREFIX:-/opt/homebrew/opt/lima}"
+  if [[ -x "$source_dir/bin/limactl" ]]; then
+    cp -RL "$source_dir/." .build/vendor/
+  else
+    bottle="$HOME/Library/Caches/Homebrew/lima--2.3.2"
+    if [[ ! -f "$bottle" ]] || [[ "$(shasum -a 256 "$bottle" | cut -d' ' -f1)" != 9723b03733a6cf6606c3c814ebe510b91bde023cbf6036ff33bff30426711989 ]]; then
+      echo 'Install Lima 2.3.2 with Homebrew or set LIMA_PREFIX to a compatible distribution.' >&2; exit 1
+    fi
+    tar xzf "$bottle" -C .build/vendor --strip-components 2
+  fi
+fi
+cargo build --offline --release --manifest-path Engine/Cargo.toml
+swiftc -module-cache-path .build/cache Scripts/Icon.swift -o .build/icon
+.build/icon
+target="${OUTPUT:-MAC-SL.app}"
+app="$target/Contents"
+runtime="$app/Resources/runtime"
+mkdir -p "$app/MacOS" "$runtime/bin" "$runtime/share/lima"
+cp -f App/Assets/*.png "$app/Resources/"
+cp -f App/Info.plist "$app/"
+minos=$(otool -l .build/vendor/bin/limactl | awk '/minos/{print $2;exit}')
+if [[ -n "$minos" ]] && (( ${minos%%.*} >= 14 )); then
+  plutil -replace LSMinimumSystemVersion -string "$minos" "$app/Info.plist"
+fi
+for tool in Engine/target/release/msl .build/vendor/bin/limactl; do
+  dest="$runtime/bin/${tool##*/}"
+  if ! cmp -s "$tool" "$dest"; then
+    cp "$tool" "$dest.new"
+    mv -f "$dest.new" "$dest"
+  fi
+done
+cp -f .build/vendor/{LICENSE,NOTICE} "$runtime/"
+cp -f -R .build/vendor/share/lima/{templates,lima-guestagent.Linux-aarch64.gz} "$runtime/share/lima/"
+for id in $("$runtime/bin/msl" catalog); do
+  test -f "$runtime/share/lima/templates/$id.yaml" || { echo "Missing template $id"; exit 1; }
+done
+swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -whole-module-optimization App/*.swift -o .build/MAC-SL
+mv -f .build/MAC-SL "$app/MacOS/MAC-SL"
+if [[ -f .build/AppIcon.icns ]]; then cp .build/AppIcon.icns "$app/Resources/"; fi
+codesign --force --sign - "$target"
+codesign --verify --strict "$target"
