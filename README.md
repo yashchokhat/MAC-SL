@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero.svg" alt="MAC-SL — Native ARM64 Linux Desktop &amp; Hypervisor for Apple Silicon" width="100%" />
+  <img src="docs/assets/file_00000000365c9211bb19b6486b9d1f34.png" alt="MAC-SL — Native ARM64 Linux Desktop &amp; Hypervisor for Apple Silicon" width="100%" />
 </p>
 
 <p align="center">
