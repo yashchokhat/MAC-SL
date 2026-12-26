@@ -11,13 +11,38 @@ const DISTROS: &[&str] = &[
     "debian-13",
     "fedora-45",
     "alpine-3.25",
+    "archlinux",
     "rocky-9",
     "almalinux-9",
     "opensuse-leap-16",
     "centos-stream-10",
+    "oraclelinux-9",
+    "docker",
+    "k3s",
     "ubuntu-26.04",
+    "ubuntu-26.10",
+    "ubuntu-25.10",
+    "ubuntu-22.04",
+    "debian-12",
+    "debian-11",
+    "experimental/debian-sid",
+    "fedora-44",
+    "fedora-43",
+    "experimental/fedora-rawhide",
+    "alpine-3.24",
+    "rocky-10",
+    "rocky-8",
+    "almalinux-10",
+    "almalinux-8",
+    "oraclelinux-10",
+    "oraclelinux-8",
+    "centos-stream-9",
+    "opensuse-leap-15",
+    "experimental/opensuse-tumbleweed",
+    "docker-rootful",
 ];
-const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | catalog";
+const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
+const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -27,41 +52,291 @@ fn valid(name: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
-fn config(a: &[String]) -> Result<Vec<String>> {
-    if a.len() != 5 || !valid(&a[0]) || !DISTROS.contains(&a[1].as_str()) {
+fn check_resources(cpus: &str, ram: &str, disk: &str) -> Result<(u32, u32, u32)> {
+    let parsed: Vec<u32> = [cpus, ram, disk]
+        .iter()
+        .zip([1..=32, 1..=64, 8..=512])
+        .map(|(s, range)| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|x| range.contains(x))
+                .ok_or_else(|| "Resource allocation out of range.".to_string())
+        })
+        .collect::<Result<_>>()?;
+    Ok((parsed[0], parsed[1], parsed[2]))
+}
+struct ExtraOpts {
+    rosetta: &'static str,
+    nested: &'static str,
+    mount: String,
+    shell: String,
+    ssh_port: u16,
+    dns: String,
+}
+fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
+    if a.is_empty() {
+        return Ok(ExtraOpts {
+            rosetta: "0",
+            nested: "0",
+            mount: "none".into(),
+            shell: "default".into(),
+            ssh_port: 0,
+            dns: "auto".into(),
+        });
+    }
+    if a.len() != 3 && a.len() != 6 {
+        return Err(USAGE.into());
+    }
+    let rosetta = match a[0].as_str() {
+        "0" => "0",
+        "1" => "1",
+        _ => return Err("Invalid Rosetta option.".into()),
+    };
+    let nested = match a[1].as_str() {
+        "0" => "0",
+        "1" => "1",
+        _ => return Err("Invalid nested virtualization option.".into()),
+    };
+    let mount = match a[2].as_str() {
+        "none" | "ro" | "rw" => a[2].clone(),
+        _ => return Err("Invalid shared folder mode.".into()),
+    };
+    let (shell, ssh_port, dns) = if a.len() == 6 {
+        if !SHELLS.contains(&a[3].as_str()) {
+            return Err("Invalid guest login shell.".into());
+        }
+        let port = a[4]
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p == 0 || *p >= 1024)
+            .ok_or("SSH port must be 0 (auto) or 1024–65535.")?;
+        let dns_val = a[5].as_str();
+        if dns_val != "auto" && dns_val.parse::<std::net::IpAddr>().is_err() {
+            return Err("Enter a valid DNS IP address or leave Auto.".into());
+        }
+        (a[3].clone(), port, dns_val.to_string())
+    } else {
+        ("default".into(), 0, "auto".into())
+    };
+    Ok(ExtraOpts {
+        rosetta,
+        nested,
+        mount,
+        shell,
+        ssh_port,
+        dns,
+    })
+}
+fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, home_dir: &str) {
+    args.push(format!(
+        "--rosetta={}",
+        if opts.rosetta == "1" { "true" } else { "false" }
+    ));
+    args.push(format!(
+        "--nested-virt={}",
+        if opts.nested == "1" { "true" } else { "false" }
+    ));
+    match opts.mount.as_str() {
+        "none" => args.push("--mount-none".into()),
+        "ro" => {
+            args.push("--mount-type=virtiofs".into());
+            args.push(format!("--mount-only={home_dir}"));
+        }
+        "rw" => {
+            args.push("--mount-type=virtiofs".into());
+            args.push(format!("--mount-only={home_dir}:w"));
+        }
+        _ => {}
+    }
+    if opts.shell != "default" {
+        args.push(format!("--shell={}", opts.shell));
+    }
+    if opts.ssh_port > 0 {
+        args.push(format!("--ssh-port={}", opts.ssh_port));
+    }
+    if opts.dns != "auto" {
+        args.push(format!("--dns={}", opts.dns));
+    }
+}
+fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
+    if !(a.len() == 5 || a.len() == 8 || a.len() == 11)
+        || !valid(&a[0])
+        || !DISTROS.contains(&a[1].as_str())
+    {
         return Err("Invalid instance name or Linux distribution.".into());
     }
-    for (s, range) in a[2..].iter().zip([1..=32, 1..=64, 8..=512]) {
-        if !s.parse::<u32>().is_ok_and(|x| range.contains(&x)) {
-            return Err("Resource allocation out of range.".into());
-        }
-    }
-    Ok(vec![
+    let _ = check_resources(&a[2], &a[3], &a[4])?;
+    let extra = parse_extra(&a[5..])?;
+    let mut args = vec![
         "create".into(),
         "-y".into(),
         format!("--name={}", a[0]),
         "--vm-type=vz".into(),
         "--arch=aarch64".into(),
-        "--mount-none".into(),
-        "--containerd=none".into(),
         format!("--cpus={}", a[2]),
         format!("--memory={}", a[3]),
         format!("--disk={}", a[4]),
-        format!("template:{}", a[1]),
-    ])
+    ];
+    if !matches!(a[1].as_str(), "docker" | "docker-rootful" | "k3s") {
+        args.push("--containerd=none".into());
+    }
+    append_extra(&mut args, &extra, home_dir);
+    args.push(format!("template:{}", a[1]));
+    Ok((args, extra))
+}
+fn edit_args(a: &[String], home_dir: &str) -> Result<(Vec<String>, u32, ExtraOpts)> {
+    if !(a.len() == 7 || a.len() == 10) || !valid(&a[0]) {
+        return Err(USAGE.into());
+    }
+    let (cpus, ram, disk) = check_resources(&a[1], &a[2], &a[3])?;
+    let extra = parse_extra(&a[4..])?;
+    let mut args = vec![
+        "edit".into(),
+        "-y".into(),
+        a[0].clone(),
+        format!("--cpus={cpus}"),
+        format!("--memory={ram}"),
+        format!("--disk={disk}"),
+    ];
+    append_extra(&mut args, &extra, home_dir);
+    Ok((args, disk, extra))
+}
+fn terminal(mut cmd: Command) -> Result<()> {
+    // Foundation creates a process group. Spawn a child to lead a new terminal session.
+    unsafe {
+        cmd.pre_exec(|| {
+            if setsid() < 0 || ioctl(0, 0x20007461, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let status = cmd.status().map_err(|e| format!("Terminal error: {e}"))?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+// Pass a destination as individual arguments. Never evaluate a shell command.
+fn ssh_command(host: &str, user: &str, port: &str) -> Result<Command> {
+    let dns = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
+        && !host.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    if !dns && host.parse::<std::net::IpAddr>().is_err() {
+        return Err("Enter a valid IP address or hostname.".into());
+    }
+    if user.len() > 64
+        || user.starts_with('-')
+        || !user
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err("Invalid SSH username.".into());
+    }
+    let port = port
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or("Invalid SSH port.")?;
+    let mut ssh = Command::new("/usr/bin/ssh");
+    ssh.args([
+        "-o",
+        "StrictHostKeyChecking=ask",
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "PermitLocalCommand=no",
+        "-p",
+        &port.to_string(),
+    ]);
+    if !user.is_empty() {
+        ssh.args(["-l", user]);
+    }
+    ssh.args(["--", host]);
+    Ok(ssh)
+}
+fn dir_size(path: &std::path::Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        } else {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
 }
 fn run(a: &[String]) -> Result<()> {
     let op = a.first().map(String::as_str).unwrap_or("help");
     if op == "catalog" {
-        println!("{}", DISTROS.join("\n"));
+        use io::Write;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for d in DISTROS {
+            let _ = out.write_all(d.as_bytes());
+            let _ = out.write_all(b"\n");
+        }
+        let _ = out.flush();
         return Ok(());
     }
     if matches!(op, "--help" | "help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
-    let root = PathBuf::from(env::var_os("HOME").ok_or("No home folder")?).join(".mac-sl");
+    if op == "ssh" {
+        if a.len() != 4 {
+            return Err(USAGE.into());
+        }
+        return terminal(ssh_command(&a[1], &a[2], &a[3])?);
+    }
+    let home_root = PathBuf::from(env::var_os("HOME").ok_or("No home folder")?);
+    let root = home_root.join(".mac-sl");
     let home = root.join("vms");
+    let cache_dir = home_root.join("Library/Caches/lima/download");
+    if op == "info" {
+        let vm_bytes = dir_size(&home);
+        let cache_bytes = dir_size(&cache_dir);
+        let specs = fs::read_dir(&root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("spec"))
+            .count();
+        println!(
+            "{}\t{}\t{}\t{}",
+            env!("CARGO_PKG_VERSION"),
+            specs,
+            vm_bytes,
+            cache_bytes
+        );
+        return Ok(());
+    }
+    if op == "prune" {
+        if cache_dir.is_dir() && !cache_dir.is_symlink() {
+            fs::remove_dir_all(&cache_dir).map_err(|e| format!("Could not clear cache: {e}"))?;
+        }
+        return Ok(());
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -86,7 +361,9 @@ fn run(a: &[String]) -> Result<()> {
         let yaml = home.join(name).join("lima.yaml");
         match op {
             "create" => {
-                cmd.args(config(&a[1..])?);
+                let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
+                let (args, extra) = config(&a[1..], &user_home)?;
+                cmd.args(args);
                 if yaml.exists() {
                     return Err("An environment already uses this name.".into());
                 }
@@ -96,13 +373,146 @@ fn run(a: &[String]) -> Result<()> {
                     .write(true)
                     .open(&spec)
                     .map_err(|e| format!("Cannot reserve {name}: {e}"))?;
-                writeln!(file, "{}", a[2..].join("\t")).map_err(|e| e.to_string())?;
+                writeln!(
+                    file,
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    a[2],
+                    a[3],
+                    a[4],
+                    a[5],
+                    extra.rosetta,
+                    extra.nested,
+                    extra.mount,
+                    extra.shell,
+                    extra.ssh_port,
+                    extra.dns
+                )
+                .map_err(|e| e.to_string())?;
                 let status = cmd.status();
                 if !yaml.exists() {
                     let _ = fs::remove_file(spec);
                 }
                 if !status.map_err(|e| e.to_string())?.success() {
                     return Err("Linux setup failed.".into());
+                }
+                return Ok(());
+            }
+            "edit" => {
+                let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
+                let (args, new_disk, extra) = edit_args(&a[1..], &user_home)?;
+                if !spec.is_file()
+                    || !yaml.is_file()
+                    || spec.is_symlink()
+                    || home.join(name).is_symlink()
+                {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                let existing = fs::read_to_string(&spec).map_err(|e| e.to_string())?;
+                let parts: Vec<&str> = existing.trim().split('\t').collect();
+                if parts.len() < 4 || !DISTROS.contains(&parts[0]) {
+                    return Err("Machine profile is corrupted.".into());
+                }
+                if let Ok(old_disk) = parts[3].parse::<u32>() {
+                    if new_disk < old_disk {
+                        return Err(format!(
+                            "Virtual disks cannot be shrunk below their current size ({old_disk} GiB)."
+                        ));
+                    }
+                }
+                let state = Command::new(&bin)
+                    .env("LIMA_HOME", &home)
+                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !state.status.success()
+                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
+                {
+                    return Err("Stop the machine before editing its resources.".into());
+                }
+                let status = cmd.args(args).status().map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err("Could not update machine settings.".into());
+                }
+                let updated = format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    parts[0],
+                    a[2],
+                    a[3],
+                    a[4],
+                    extra.rosetta,
+                    extra.nested,
+                    extra.mount,
+                    extra.shell,
+                    extra.ssh_port,
+                    extra.dns
+                );
+                fs::write(&spec, updated).map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            "clone" => {
+                if a.len() != 3 || !valid(&a[2]) || a[2] == *name {
+                    return Err("Enter a unique valid name for the cloned machine.".into());
+                }
+                let target_name = &a[2];
+                let target_spec = root.join(format!("{target_name}.spec"));
+                let target_yaml = home.join(target_name).join("lima.yaml");
+                if !spec.is_file()
+                    || !yaml.is_file()
+                    || spec.is_symlink()
+                    || home.join(name).is_symlink()
+                {
+                    return Err("Cannot verify the source machine.".into());
+                }
+                if target_spec.exists() || target_yaml.exists() {
+                    return Err("An environment already uses this name.".into());
+                }
+                let state = Command::new(&bin)
+                    .env("LIMA_HOME", &home)
+                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !state.status.success()
+                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
+                {
+                    return Err("Stop the machine before cloning it.".into());
+                }
+                let status = cmd
+                    .args(["clone", "-y", name, target_name])
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err("Could not clone the machine.".into());
+                }
+                fs::copy(&spec, &target_spec).map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            "reset" => {
+                if a.len() != 4 || a[2] != "--confirm" || &a[3] != name {
+                    return Err("Type the exact machine name to confirm factory reset.".into());
+                }
+                if !spec.is_file()
+                    || !yaml.is_file()
+                    || spec.is_symlink()
+                    || home.join(name).is_symlink()
+                {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                let state = Command::new(&bin)
+                    .env("LIMA_HOME", &home)
+                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !state.status.success()
+                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
+                {
+                    return Err("Stop the machine before factory resetting it.".into());
+                }
+                let status = cmd
+                    .args(["factory-reset", "-y", name])
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err("Factory reset failed.".into());
                 }
                 return Ok(());
             }
@@ -146,17 +556,7 @@ fn run(a: &[String]) -> Result<()> {
             "shell" | "tty" => {
                 cmd.args(["shell", name]).args(&a[2..]);
                 if op == "tty" {
-                    // Foundation creates a process group. Spawn a child to lead a new terminal session.
-                    unsafe {
-                        cmd.pre_exec(|| {
-                            if setsid() < 0 || ioctl(0, 0x20007461, 0) < 0 {
-                                return Err(io::Error::last_os_error());
-                            }
-                            Ok(())
-                        });
-                    }
-                    let status = cmd.status().map_err(|e| format!("Terminal error: {e}"))?;
-                    std::process::exit(status.code().unwrap_or(1));
+                    return terminal(cmd);
                 }
                 return Err(cmd.exec().to_string());
             }
@@ -164,20 +564,23 @@ fn run(a: &[String]) -> Result<()> {
         }
     }
     if op == "list" {
+        use io::Write;
         let out = cmd.output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).into_owned());
         }
+        let mut stdout = io::BufWriter::new(io::stdout().lock());
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             if let Some((name, status)) = line.split_once('\t') {
                 if !valid(name) {
                     continue;
                 }
                 if let Ok(spec) = fs::read_to_string(root.join(format!("{name}.spec"))) {
-                    println!("{}\t{}\t{}", name, status, spec.trim());
+                    let _ = writeln!(stdout, "{name}\t{status}\t{}", spec.trim());
                 }
             }
         }
+        let _ = stdout.flush();
         return Ok(());
     }
     Err(cmd.exec().to_string())
@@ -207,9 +610,61 @@ mod tests {
         assert!(valid("lab-3"))
     }
     #[test]
+    fn ssh_destinations() {
+        for host in ["example.org", "127.0.0.1", "2001:db8::1", "lab_vm"] {
+            let command = ssh_command(host, "dev", "2222").unwrap();
+            let args = command
+                .get_args()
+                .map(|s| s.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.ends_with(&["-p", "2222", "-l", "dev", "--", host]));
+        }
+        assert!(ssh_command("localhost", "", "22").is_ok());
+        for host in [
+            "-oProxyCommand=bad",
+            "host x",
+            "x;cmd",
+            "a@b",
+            "999.1.2.3",
+            "a/b",
+            "",
+        ] {
+            assert!(ssh_command(host, "", "22").is_err());
+        }
+        for user in ["-F", "hi there", "bad\nuser", "a@b"] {
+            assert!(ssh_command("localhost", user, "22").is_err());
+        }
+        for port in ["-1", "0", "65536", "22 -v"] {
+            assert!(ssh_command("localhost", "dev", port).is_err());
+        }
+    }
+    #[test]
+    fn openssh_parses_destination_offline() {
+        let cmd = ssh_command("192.0.2.1", "demo", "2222").unwrap();
+        let output = Command::new(cmd.get_program())
+            .args(["-G", "-F", "/dev/null"])
+            .args(cmd.get_args())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let settings = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            "user demo",
+            "hostname 192.0.2.1",
+            "port 2222",
+            "stricthostkeychecking ask",
+            "forwardagent no",
+        ] {
+            assert!(
+                settings.lines().any(|s| s == expected),
+                "Missing {expected}"
+            );
+        }
+    }
+    #[test]
     fn profiles() {
         let mut a = ["linux", "debian-13", "2", "2", "32"].map(String::from);
-        let args = config(&a).unwrap();
+        let (args, _) = config(&a, "/Users/demo").unwrap();
         for flag in [
             "--vm-type=vz",
             "--mount-none",
@@ -219,9 +674,54 @@ mod tests {
             assert!(args.contains(&flag.to_string()))
         }
         a[2] = "0".into();
-        assert!(config(&a).is_err());
+        assert!(config(&a, "/Users/demo").is_err());
         a[2] = "4".into();
         a[1] = "https://example.org".into();
-        assert!(config(&a).is_err());
+        assert!(config(&a, "/Users/demo").is_err());
+    }
+    #[test]
+    fn edit_validation() {
+        let a = [
+            "linux", "4", "8", "64", "1", "0", "ro", "/bin/zsh", "2222", "1.1.1.1",
+        ]
+        .map(String::from);
+        let (args, disk, _) = edit_args(&a, "/Users/demo").unwrap();
+        assert_eq!(disk, 64);
+        for flag in [
+            "--cpus=4",
+            "--memory=8",
+            "--disk=64",
+            "--rosetta=true",
+            "--nested-virt=false",
+            "--mount-type=virtiofs",
+            "--mount-only=/Users/demo",
+            "--shell=/bin/zsh",
+            "--ssh-port=2222",
+            "--dns=1.1.1.1",
+        ] {
+            assert!(args.contains(&flag.to_string()), "Missing {flag}");
+        }
+        let none = ["linux", "2", "4", "24", "0", "1", "none"].map(String::from);
+        let (args_none, _, _) = edit_args(&none, "/Users/demo").unwrap();
+        assert!(args_none.contains(&"--mount-none".to_string()));
+        assert!(args_none.contains(&"--nested-virt=true".to_string()));
+        let bad_mount = ["linux", "2", "4", "24", "0", "0", "invalid"].map(String::from);
+        assert!(edit_args(&bad_mount, "/Users/demo").is_err());
+        let bad_rosetta = ["linux", "2", "4", "24", "2", "0", "none"].map(String::from);
+        assert!(edit_args(&bad_rosetta, "/Users/demo").is_err());
+        let bad_dns = [
+            "linux",
+            "2",
+            "4",
+            "24",
+            "0",
+            "0",
+            "none",
+            "default",
+            "0",
+            "not-an-ip",
+        ]
+        .map(String::from);
+        assert!(edit_args(&bad_dns, "/Users/demo").is_err());
     }
 }

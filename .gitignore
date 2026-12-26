@@ -2,3 +2,4 @@
 Engine/target/
 *.app/
 .DS_Store
+generated_images/

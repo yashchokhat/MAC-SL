@@ -245,12 +245,14 @@ struct Console {
 
 @MainActor final class Session: ObservableObject, Identifiable {
   let id = UUID(), machine: String, index: Int
+  let remote: SSHDestination?
   var console = Console()
   private var master: FileHandle?, process: Process?
   private var dirty = false
   @Published var revision = 0
   @Published var ended = false
-  init(machine: String, index: Int) {
+  init(machine: String, index: Int, remote: SSHDestination? = nil) {
+    self.remote = remote
     self.machine = machine
     self.index = index
   }
@@ -270,7 +272,7 @@ struct Console {
     let slave = FileHandle(fileDescriptor: s, closeOnDealloc: true)
     let task = Process()
     task.executableURL = Engine.url
-    task.arguments = ["tty", machine]
+    task.arguments = remote?.arguments ?? ["tty", machine]
     var env = ProcessInfo.processInfo.environment
     env["TERM"] = "xterm"
     task.environment = env
@@ -299,7 +301,7 @@ struct Console {
           self.console.consume(data)
           if !self.dirty {
             self.dirty = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
               self.revision += 1
               self.dirty = false
             }
@@ -369,13 +371,28 @@ struct ConsoleView: NSViewRepresentable {
   @ObservedObject var session: Session
   let size: CGSize
   @AppStorage("terminalFont") private var fontSize = 14
-  var font: NSFont { NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular) }
-  var cellWidth: CGFloat { ("M" as NSString).size(withAttributes: [.font: font]).width }
-  var cellHeight: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: font)) }
   static let colors: [NSColor] = [
     .darkGray, .white, NSColor(Color.neon), .lightGray, NSColor(Color.neon), .white,
     NSColor(Color.neon), .white,
   ]
+  final class Coordinator {
+    var cachedSize = 0
+    var regularFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+    var boldFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .bold)
+    var cellWidth: CGFloat = 8
+    var cellHeight: CGFloat = 17
+    var lastRevision = -1
+    var lastBounds = CGSize.zero
+    func syncFont(_ size: Int) {
+      guard cachedSize != size else { return }
+      cachedSize = size
+      regularFont = NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
+      boldFont = NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .bold)
+      cellWidth = ("M" as NSString).size(withAttributes: [.font: regularFont]).width
+      cellHeight = ceil(NSLayoutManager().defaultLineHeight(for: regularFont))
+    }
+  }
+  func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
     let view = KeyboardView()
@@ -396,7 +413,15 @@ struct ConsoleView: NSViewRepresentable {
   }
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     guard let view = scroll.documentView as? KeyboardView else { return }
-    session.resize(size.width, size.height, cellWidth: cellWidth, cellHeight: cellHeight)
+    let coord = context.coordinator
+    let fontChanged = coord.cachedSize != fontSize
+    coord.syncFont(fontSize)
+    session.resize(size.width, size.height, cellWidth: coord.cellWidth, cellHeight: coord.cellHeight)
+    guard fontChanged || coord.lastRevision != session.revision || coord.lastBounds != size else {
+      return
+    }
+    coord.lastRevision = session.revision
+    coord.lastBounds = size
     let console = session.console
     let result = NSMutableAttributedString()
     var line = ""
@@ -404,11 +429,9 @@ struct ConsoleView: NSViewRepresentable {
     func flush() {
       guard !line.isEmpty else { return }
       var attrs: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: Self.colors[last % 8],
+        .font: last >= 128 ? coord.boldFont : coord.regularFont,
+        .foregroundColor: Self.colors[last % 8],
       ]
-      if last >= 128 {
-        attrs[.font] = NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .bold)
-      }
       let bg = (last % 128) / 8 - 1
       if bg >= 0 { attrs[.backgroundColor] = Self.colors[bg] }
       if last >= 256 {

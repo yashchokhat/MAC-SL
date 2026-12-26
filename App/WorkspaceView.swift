@@ -20,13 +20,22 @@ struct Actions: View {
       Button("Start Linux", systemImage: "play") { store.launch(vm.id) }.disabled(
         store.busy != nil || store.refreshing)
     }
-    Button("Copy shell command", systemImage: "doc.on.doc") {
+    Button("Edit resources & options…", systemImage: "slider.horizontal.3") {
+      store.editing = vm
+    }.disabled(store.busy != nil || store.refreshing)
+    Button("Clone machine…", systemImage: "doc.on.doc") {
+      store.cloning = vm
+    }.disabled(store.busy != nil || store.refreshing)
+    Button("Copy shell command", systemImage: "terminal") {
       let path = Engine.url.path.replacingOccurrences(of: "'", with: "'\\''")
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString("'\(path)' shell \(vm.id)", forType: .string)
       store.notify("Shell command copied")
     }
     Divider()
+    Button("Factory reset…", systemImage: "arrow.counterclockwise") {
+      store.dialog = Confirmation(action: .reset, machine: vm)
+    }.disabled(store.busy != nil || store.refreshing)
     Button("Delete machine…", systemImage: "trash") {
       store.dialog = Confirmation(action: .delete, machine: vm)
     }.disabled(store.busy != nil || store.refreshing)
@@ -48,6 +57,16 @@ struct Sidebar: View {
           Text("⌘N").font(.caption).foregroundStyle(Color.muted)
         }.padding(.horizontal, 13).frame(height: 40).glass(10, 0.075)
       }.keyboardShortcut("n")
+      Button {
+        store.sshSheet = true
+      } label: {
+        HStack {
+          Image(systemName: "server.rack").foregroundStyle(Color.neon)
+          Text("Connect SSH").fontWeight(.medium)
+          Spacer()
+          Text("⇧⌘S").font(.caption).foregroundStyle(Color.muted)
+        }.padding(.horizontal, 13).frame(height: 38).glass(10, 0.04)
+      }.keyboardShortcut("s", modifiers: [.command, .shift]).padding(.top, -12)
       HStack {
         Cap("Machines")
         Spacer()
@@ -171,6 +190,8 @@ struct Setup: View {
   @ViewState private var cpu = 2
   @ViewState private var ram = 2
   @ViewState private var disk = 24
+  @ViewState private var rosetta = false
+  @ViewState private var nested = false
   @ViewState private var edited = false
   @ViewState private var initialized = false
   @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
@@ -183,7 +204,7 @@ struct Setup: View {
   }
   func suggest() {
     guard !edited else { return }
-    let base = distro.id.components(separatedBy: "-")[0]
+    let base = String(distro.id.split(separator: "/").last!).components(separatedBy: "-")[0]
     var n = 1
     name = base
     while store.machines.contains(where: { $0.id == name }) {
@@ -199,22 +220,26 @@ struct Setup: View {
   var choices: some View {
     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10)
     {
-      ForEach(Distro.all) { d in
+      ForEach(Distro.families) { d in
         Button {
-          distro = d
+          if distro.name != d.name { distro = d }
           suggest()
         } label: {
           HStack(spacing: 10) {
-            DistroIcon(d: d).foregroundStyle(d == distro ? Color.neon : .white)
+            DistroIcon(d: d).foregroundStyle(d.name == distro.name ? Color.neon : .white)
             VStack(alignment: .leading, spacing: 4) {
               Text(d.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-              Text(d.version).font(.caption).foregroundStyle(Color.muted)
+              Text(d.versions.count == 1 ? d.version : "\(d.versions.count) versions").font(
+                .caption
+              ).foregroundStyle(Color.muted)
             }
             Spacer(minLength: 0)
-            Image(systemName: d == distro ? "checkmark.circle.fill" : "circle").foregroundStyle(
-              d == distro ? Color.neon : .white.opacity(0.2))
-          }.padding(.horizontal, 13).frame(height: 64).modifier(Highlight(active: d == distro))
-        }.accessibilityAddTraits(d == distro ? .isSelected : [])
+            Image(systemName: d.name == distro.name ? "checkmark.circle.fill" : "circle")
+              .foregroundStyle(
+                d.name == distro.name ? Color.neon : .white.opacity(0.2))
+          }.padding(.horizontal, 10).frame(height: 64).modifier(
+            Highlight(active: d.name == distro.name))
+        }.accessibilityAddTraits(d.name == distro.name ? .isSelected : [])
       }
     }
   }
@@ -229,7 +254,13 @@ struct Setup: View {
               .foregroundStyle(Color.muted)
           }
           VStack(alignment: .leading, spacing: 12) {
-            Cap("Linux distribution")
+            HStack {
+              Cap("Operating system")
+              Spacer()
+              Picker("Version", selection: $distro) {
+                ForEach(distro.versions) { release in Text(release.version).tag(release) }
+              }.fixedSize().disabled(distro.versions.count == 1)
+            }
             choices
           }
           VStack(alignment: .leading, spacing: 10) {
@@ -277,8 +308,29 @@ struct Setup: View {
                 name: "Memory", icon: "memorychip", unit: "GiB", value: $ram, maxValue: maxRAM,
                 minValue: 1, step: 1)
               Resource(
-                name: "Disk limit", icon: "internaldrive", unit: "GiB", value: $disk, maxValue: 256,
+                name: "Disk limit", icon: "internaldrive", unit: "GiB", value: $disk, maxValue: 512,
                 minValue: 8, step: 8)
+            }
+          }
+          VStack(alignment: .leading, spacing: 12) {
+            Cap("Virtualization")
+            HStack(spacing: 12) {
+              Toggle(isOn: $rosetta) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("Rosetta x86_64").font(.system(size: 13.5, weight: .semibold))
+                  Text("Run Intel Linux binaries on Apple Silicon").font(.caption)
+                    .foregroundStyle(Color.muted)
+                }
+              }.toggleStyle(.switch).padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                .glass(12, 0.045)
+              Toggle(isOn: $nested) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("Nested virtualization").font(.system(size: 13.5, weight: .semibold))
+                  Text("Enable KVM inside Linux (M3 or newer)").font(.caption)
+                    .foregroundStyle(Color.muted)
+                }
+              }.toggleStyle(.switch).padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                .glass(12, 0.045)
             }
           }
         }.padding(.horizontal, 32).padding(.vertical, 24).frame(maxWidth: 1000).frame(
@@ -286,12 +338,18 @@ struct Setup: View {
       }
       Divider()
       HStack {
-        Label("Internet required for the first download", systemImage: "arrow.down.circle").font(
-          .system(size: 12)
-        ).foregroundStyle(Color.muted)
+        Label("\(distro.name) \(distro.version)  ·  \(name)", systemImage: "arrow.down.circle")
+          .lineLimit(1).truncationMode(.middle).font(
+            .system(size: 12)
+          ).foregroundStyle(Color.muted)
         Spacer()
         Button {
-          store.launch(name, create: [distro.id, String(cpu), String(ram), String(disk)])
+          store.launch(
+            name,
+            create: [
+              distro.id, String(cpu), String(ram), String(disk),
+              rosetta ? "1" : "0", nested ? "1" : "0", "none",
+            ])
         } label: {
           Label("Start Linux", systemImage: "play.fill")
         }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
@@ -352,13 +410,21 @@ struct Overview: View {
               store.refreshing || store.busy?.name == vm.id || (!vm.running && store.busy != nil)
             ).padding(.top, 9)
           }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26)
-          MachineArt().frame(maxWidth: 410).frame(height: 222)
+          MachineArt(distro: vm.distro, running: vm.running).frame(maxWidth: 410).frame(height: 222)
         }.frame(minHeight: 232).background(
           LinearGradient(
             colors: [Color.white.opacity(0.055), Color.neon.opacity(0.04)], startPoint: .leading,
             endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18)
         ).glass(18, 0.012).clipShape(RoundedRectangle(cornerRadius: 18))
-        Cap("Allocated resources")
+        HStack {
+          Cap("Allocated resources & options")
+          Spacer()
+          Button {
+            store.editing = vm
+          } label: {
+            Label("Edit resources", systemImage: "slider.horizontal.3")
+          }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
+        }
         HStack(spacing: 0) {
           metric("CPU", "cpu", "\(vm.cpu) vCPU")
           Divider().frame(height: 40)
@@ -366,6 +432,19 @@ struct Overview: View {
           Divider().frame(height: 40)
           metric("Disk limit", "internaldrive", "\(vm.disk) GiB")
         }.glass(14, 0.042)
+        HStack(spacing: 10) {
+          Label(
+            "Rosetta: \(vm.rosetta ? "On" : "Off")",
+            systemImage: "cpu.fill"
+          ).foregroundStyle(vm.rosetta ? Color.neon : Color.muted)
+            .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.035)
+          Label(
+            "Nested Virt: \(vm.nested ? "On" : "Off")",
+            systemImage: "square.stack.3d.up"
+          ).foregroundStyle(vm.nested ? Color.neon : Color.muted)
+            .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.035)
+          Spacer()
+        }.font(.system(size: 12, weight: .medium))
         HStack {
           if vm.running {
             Button {
@@ -379,14 +458,22 @@ struct Overview: View {
               Label("Restart", systemImage: "arrow.clockwise")
             }
           } else {
-            Label("Files and packages persist between boots.", systemImage: "checkmark.shield")
-              .font(.system(size: 12)).foregroundStyle(Color.muted)
+            Button {
+              store.cloning = vm
+            } label: {
+              Label("Clone", systemImage: "doc.on.doc")
+            }
           }
           Spacer()
           Button {
+            store.dialog = Confirmation(action: .reset, machine: vm)
+          } label: {
+            Label("Reset…", systemImage: "arrow.counterclockwise")
+          }
+          Button {
             store.dialog = Confirmation(action: .delete, machine: vm)
           } label: {
-            Label("Delete machine…", systemImage: "trash")
+            Label("Delete…", systemImage: "trash")
           }
         }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
       }.padding(32).frame(maxWidth: 1000).frame(maxWidth: .infinity)
@@ -452,7 +539,10 @@ struct TabStrip: View {
                 Button {
                   store.focus(tab)
                 } label: {
-                  Label("\(tab.machine) · \(tab.index)", systemImage: "terminal")
+                  Label(
+                    "\(tab.remote?.label ?? tab.machine) · \(tab.index)",
+                    systemImage: tab.remote == nil ? "terminal" : "server.rack"
+                  ).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 }
                 Button {
                   store.close(tab)
@@ -471,6 +561,7 @@ struct TabStrip: View {
           Button("New shell in \(vm.id)") { store.open(vm.id) }
         }
         Divider()
+        Button("Connect SSH…") { store.sshSheet = true }
         Button("New environment") { store.select(nil) }
       } label: {
         Image(systemName: "plus")
@@ -496,7 +587,9 @@ struct Root: View {
             if !store.tabs.isEmpty {
               TabStrip(store: store).transition(change)
             }
-            if let vm = store.focused {
+            if let tab = store.active, let destination = tab.remote {
+              RemoteShell(destination: destination, tab: tab, store: store).id(tab.id)
+            } else if let vm = store.focused {
               MachineView(store: store, vm: vm).id(vm.id).transition(change)
             } else {
               Setup(store: store).transition(change)
@@ -524,7 +617,10 @@ struct Root: View {
       }
     }
     .sheet(item: $store.dialog) { request in ConfirmPanel(store: store, request: request) }
-    .sheet(isPresented: $store.benchmark) { BenchmarkPanel(store: store) }
+    .sheet(item: $store.editing) { vm in EditMachinePanel(store: store, vm: vm) }
+    .sheet(item: $store.cloning) { vm in CloneMachinePanel(store: store, vm: vm) }
+    .sheet(isPresented: $store.benchmark) { BenchmarkPanel() }
+    .sheet(isPresented: $store.sshSheet) { SSHSheet(store: store) }
     .sheet(isPresented: $store.settings) { Preferences() }
     .alert(
       "MAC-SL",
@@ -545,7 +641,7 @@ struct Root: View {
       .commands {
         CommandGroup(replacing: .appSettings) {
           Button("Settings…") { store.settings = true }.keyboardShortcut(",").disabled(
-            store.dialog != nil || store.busy != nil)
+            store.dialog != nil || store.busy != nil || store.sshSheet || store.benchmark)
         }
         CommandMenu("Tabs") {
           ForEach(1...9, id: \.self) { n in
@@ -554,17 +650,27 @@ struct Root: View {
             }.keyboardShortcut(KeyEquivalent(Character(String(n))), modifiers: .command)
               .disabled(
                 store.tabs.count < n || store.showTour || store.dialog != nil || store.benchmark
-                  || store.settings || (store.busy != nil && !store.minimized))
+                  || store.settings || store.sshSheet || (store.busy != nil && !store.minimized))
           }
         }
         CommandGroup(after: .newItem) {
-          Button("New Linux tab") { if let vm = store.focused { store.open(vm.id) } }
-            .keyboardShortcut("t").disabled(
-              store.focused?.running != true || store.busy?.name == store.selected || store.showTour
-                || store.dialog != nil)
+          Button("New terminal tab") {
+            if let dest = store.active?.remote {
+              store.connect(dest)
+            } else if let vm = store.focused {
+              store.open(vm.id)
+            }
+          }
+          .keyboardShortcut("t").disabled(
+            (store.active?.remote == nil && store.focused?.running != true)
+              || store.busy?.name == store.selected || store.showTour || store.sshSheet
+              || store.benchmark || store.settings
+              || store.dialog != nil)
           Button("Close shell") { if let t = store.active { store.close(t) } }.keyboardShortcut(
             "w", modifiers: [.command, .shift]
-          ).disabled(store.active == nil || store.dialog != nil)
+          ).disabled(
+            store.active == nil || store.dialog != nil || store.sshSheet || store.showTour
+              || store.settings || store.benchmark)
         }
       }
   }

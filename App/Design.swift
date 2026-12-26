@@ -41,27 +41,29 @@ extension View {
   }
 }
 struct MainButton: ButtonStyle {
+  var scale: CGFloat = 1
   @Environment(\.isEnabled) var enabled
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink)
-      .padding(.horizontal, 22).frame(height: 43)
-      .background(
-        LinearGradient(
-          colors: [Color.neon, Color.neon.opacity(0.9)], startPoint: .topLeading,
-          endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11)
-      )
-      .shadow(color: Color.neon.opacity(0.21), radius: 12, y: 4)
-      .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
-      .scaleEffect(configuration.isPressed ? 0.97 : 1)
-      .animation(.smooth(duration: 0.16), value: configuration.isPressed)
+    configuration.label.font(.system(size: 14 * scale, weight: .semibold)).foregroundStyle(
+      Color.ink
+    )
+    .padding(.horizontal, 22 * scale).frame(height: 43 * scale)
+    .background(
+      LinearGradient(
+        colors: [Color.neon, Color.neon.opacity(0.9)], startPoint: .topLeading,
+        endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11 * scale)
+    )
+    .shadow(color: Color.neon.opacity(0.21), radius: 12, y: 4)
+    .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
+    .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    .animation(.smooth(duration: 0.16), value: configuration.isPressed)
   }
 }
 struct Brand: View {
+  var scale: CGFloat = 1
   var body: some View {
-    HStack(spacing: 10) {
-      Asset(name: "Stack", size: 41)
-      Text("MAC-SL").font(.system(size: 18, weight: .bold)).tracking(0.5)
-    }
+    Asset(name: "Stack", size: 58 * scale)
+      .accessibilityLabel("MAC-SL")
   }
 }
 struct DistroIcon: View {
@@ -88,6 +90,9 @@ struct DistroIcon: View {
           }
         }.stroke(.white, style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
       case "rocky": Image(systemName: "mountain.2.circle.fill").font(.system(size: 17))
+      case "arch": Image(systemName: "triangle.fill").font(.system(size: 15, weight: .bold))
+      case "docker": Image(systemName: "shippingbox.fill").font(.system(size: 16, weight: .medium))
+      case "k3s": Image(systemName: "hexagon.fill").font(.system(size: 16, weight: .medium))
       case "f": Text("ƒ").font(.system(size: 29, weight: .bold, design: .rounded)).offset(y: -2)
       default: Image(systemName: d.mark).font(.system(size: 17, weight: .medium))
       }
@@ -131,6 +136,8 @@ struct Highlight: ViewModifier {
 }
 
 struct MachineArt: View {
+  let distro: Distro
+  let running: Bool
   var body: some View {
     ZStack {
       Canvas { context, size in
@@ -138,13 +145,30 @@ struct MachineArt: View {
           for x in stride(from: 9.0, to: size.width, by: 15) {
             context.fill(
               Path(ellipseIn: CGRect(x: x, y: y, width: 1.5, height: 1.5)),
-              with: .color(.white.opacity(0.3)))
+              with: .color(running ? Color.neon.opacity(0.30) : .white.opacity(0.22)))
           }
         }
       }.mask(
         RadialGradient(
-          colors: [Color.white, .clear], center: .center, startRadius: 60, endRadius: 200))
-      Asset(name: "Stack", size: 180).shadow(color: .white.opacity(0.07), radius: 22)
-    }.accessibilityHidden(true)
+          colors: [Color.white, .clear], center: .center, startRadius: 50, endRadius: 190))
+      Circle()
+        .stroke(
+          (running ? Color.neon : Color.white).opacity(0.20),
+          style: StrokeStyle(lineWidth: 1.2, dash: [6, 6])
+        )
+        .frame(width: 172, height: 172)
+      Circle()
+        .fill(
+          RadialGradient(
+            colors: [(running ? Color.neon : Color.white).opacity(0.16), .clear],
+            center: .center, startRadius: 10, endRadius: 90)
+        )
+        .frame(width: 160, height: 160)
+      DistroIcon(d: distro)
+        .scaleEffect(2.6)
+        .foregroundStyle(running ? Color.neon : .white)
+        .shadow(color: (running ? Color.neon : .white).opacity(0.32), radius: 16)
+    }
+    .accessibilityHidden(true)
   }
 }

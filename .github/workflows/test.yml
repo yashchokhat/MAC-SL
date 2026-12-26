@@ -1,0 +1,31 @@
+name: MAC-SL tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Swift app and Rust engine
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Rust formatting and warnings
+        run: |
+          cargo fmt --manifest-path Engine/Cargo.toml --check
+          cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Compile desktop app and icon generator
+        run: |
+          mkdir -p .build/cache
+          swiftc -module-cache-path .build/cache -swift-version 5 -target arm64-apple-macosx14.0 App/*.swift -o .build/MAC-SL
+          swiftc -module-cache-path .build/cache Scripts/Icon.swift -o .build/icon
+          .build/icon
+          plutil -lint App/Info.plist
+      - name: Test engine, terminal, SSH and tour with isolated fixtures
+        run: ./Tests/test.sh

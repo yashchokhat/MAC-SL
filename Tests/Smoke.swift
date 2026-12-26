@@ -2,11 +2,39 @@ import Foundation
 
 @main struct Smoke {
   @MainActor static func main() async throws {
-    precondition(ShellBenchmark.result("0.307\n") == 0.307)
-    precondition(ShellBenchmark.result("NaN") == nil && ShellBenchmark.result("0") == nil)
+    precondition(Distro.families.count == 12 && Set(Distro.families.map(\.name)).count == 12)
+    precondition(Set(Distro.families.flatMap(\.versions)) == Set(Distro.all))
+    let timing = BenchSample(times: [1, 4, 2, 3])
+    precondition(timing.speed == 400 && timing.median == 2.5 && timing.p95 == 4)
+    let live = try await BenchSample.collect()
+    precondition(live.speed > 0 && live.median > 0 && live.p95 >= live.median)
+    print("Local engine benchmark", live.speed, "calls/s", live.median, "ms median")
     precondition(Download.rangeTotal("bytes 0-0/596705280") == 596_705_280)
     precondition(
       Download.rangeTotal("bytes 0-0/*") == nil && Download.rangeTotal("bytes 0-0/0") == nil)
+    let layout = TourLayout(CGSize(width: 920, height: 628))
+    let large = TourLayout(CGSize(width: 1920, height: 1048))
+    precondition(large.art > 800 && large.scale > 1.5 && large.art > layout.art)
+    precondition(Tour.pages.count == 5 && EngineWalkthrough.steps.count == 4)
+    for id in 1...5 {
+      let data = try Data(contentsOf: URL(fileURLWithPath: "App/Assets/Slide\(id).png"))
+      precondition(data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
+    }
+    let options = try await Engine.run(["catalog"]).split(separator: "\n").map(String.init)
+    precondition(options == Distro.all.map(\.id) && Set(options).count == 33)
+    let remote = SSHDestination("demo@192.0.2.1", port: "2222")!
+    precondition(remote.arguments == ["ssh", "192.0.2.1", "demo", "2222"])
+    precondition(SSHDestination("server.local", user: "alice")?.label == "alice@server.local")
+    precondition(SSHDestination("2001:db8::10")?.host == "2001:db8::10")
+    precondition(SSHDestination("dev@[::1]")?.user == "dev")
+    precondition(SSHDestination("server", port: "65536") == nil)
+    for invalid in [
+      "", "-F", "x y", "@server", "a@b@c", "192.0.2.999", "host;echo", "x:123",
+      "127.0.0.1\ncommand",
+    ] {
+      precondition(SSHDestination(invalid) == nil, invalid)
+    }
+    print("Passed responsive tour, artwork, catalog and SSH address checks")
     var t = Console()
     t.consume(Data("linux\r\n\u{1b}[32mgreen\u{1b}[0m".utf8))
     precondition(t.screen[1][0].fg == 2 && t.screen[1][4].glyph == "n")
@@ -36,6 +64,18 @@ import Foundation
 
     precondition(text(a).contains("result-hello1") && !text(a).contains("hello2"))
     precondition(text(b).contains("result-hello2") && !text(b).contains("hello1"))
+    store.connect(remote)
+    let ssh = store.active!
+    ssh.send("hello\r")
+    for _ in 0..<50 where !text(ssh).contains("remote-hello") {
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    precondition(text(ssh).contains("remote-hello"))
+    await store.refresh()
+    precondition(store.tabs.count == 3 && store.active?.id == ssh.id && store.focused == nil)
+    store.close(ssh)
+    precondition(store.active?.id == b.id)
+    print("Passed remote terminal routing and refresh with SSH fixture")
     store.focus(a)
     precondition(store.active?.id == a.id)
     store.close(a)
@@ -46,7 +86,13 @@ import Foundation
     precondition(store.tabs.isEmpty)
     let reopened = Workspace()
     await reopened.refresh()
-    precondition(reopened.focused?.id == "demo" && reopened.focused?.disk == 24)
+    precondition(reopened.focused?.id == "demo" && reopened.focused?.disk == 32)
+    reopened.update(reopened.focused!, cpu: 4, ram: 4, disk: 48, rosetta: true, nested: true, mount: .readOnly)
+    for _ in 0..<100 where reopened.busy != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    precondition(
+      reopened.error == nil && reopened.focused?.cpu == 4 && reopened.focused?.ram == 4
+        && reopened.focused?.disk == 48 && reopened.focused?.rosetta == true
+        && reopened.focused?.nested == true && reopened.focused?.mount == .readOnly)
     reopened.launch("demo")
     for _ in 0..<100 where reopened.busy != nil { try await Task.sleep(nanoseconds: 50_000_000) }
     precondition(reopened.busy == nil && reopened.error == nil && reopened.focused?.running == true)

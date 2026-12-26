@@ -1,7 +1,16 @@
 import AppKit
 import SwiftUI
 
-struct Distro: Identifiable, Equatable {
+struct Distro: Identifiable, Hashable {
+  static let families: [Distro] = {
+    var names = Set<String>()
+    return all.filter { names.insert($0.name).inserted }
+  }()
+  var versions: [Distro] {
+    Self.all.filter { $0.name == name }.sorted {
+      $0.version.localizedStandardCompare($1.version) == .orderedDescending
+    }
+  }
   let id: String, name: String, version: String, mark: String
   init(_ id: String, _ name: String, _ version: String, _ mark: String) {
     self.id = id
@@ -14,23 +23,83 @@ struct Distro: Identifiable, Equatable {
     Distro("debian-13", "Debian", "13 · Trixie", "debian"),
     Distro("fedora-45", "Fedora", "45 · Cloud", "f"),
     Distro("alpine-3.25", "Alpine", "3.25 · Minimal", "mountain.2.fill"),
+    Distro("archlinux", "Arch Linux", "Rolling", "arch"),
     Distro("rocky-9", "Rocky Linux", "9", "rocky"),
     Distro("almalinux-9", "AlmaLinux", "9", "seal.fill"),
     Distro("opensuse-leap-16", "openSUSE", "Leap 16", "lizard.fill"),
-    Distro(
-      "centos-stream-10", "CentOS", "Stream 10", "squareshape.split.2x2"),
+    Distro("centos-stream-10", "CentOS", "Stream 10", "squareshape.split.2x2"),
+    Distro("oraclelinux-9", "Oracle Linux", "9", "circle.circle"),
+    Distro("docker", "Docker", "Rootless Engine", "docker"),
+    Distro("k3s", "K3s", "Lightweight K8s", "k3s"),
     Distro("ubuntu-26.04", "Ubuntu", "26.04 LTS", "ubuntu"),
+    Distro("ubuntu-26.10", "Ubuntu", "26.10", "ubuntu"),
+    Distro("ubuntu-25.10", "Ubuntu", "25.10", "ubuntu"),
+    Distro("ubuntu-22.04", "Ubuntu", "22.04 LTS", "ubuntu"),
+    Distro("debian-12", "Debian", "12 · Bookworm", "debian"),
+    Distro("debian-11", "Debian", "11 · Bullseye", "debian"),
+    Distro("experimental/debian-sid", "Debian", "Sid · Unstable", "debian"),
+    Distro("fedora-44", "Fedora", "44 · Cloud", "f"),
+    Distro("fedora-43", "Fedora", "43 · Cloud", "f"),
+    Distro("experimental/fedora-rawhide", "Fedora", "Rawhide · Preview", "f"),
+    Distro("alpine-3.24", "Alpine", "3.24 · Minimal", "mountain.2.fill"),
+    Distro("rocky-10", "Rocky Linux", "10", "rocky"),
+    Distro("rocky-8", "Rocky Linux", "8", "rocky"),
+    Distro("almalinux-10", "AlmaLinux", "10", "seal.fill"),
+    Distro("almalinux-8", "AlmaLinux", "8", "seal.fill"),
+    Distro("oraclelinux-10", "Oracle Linux", "10", "circle.circle"),
+    Distro("oraclelinux-8", "Oracle Linux", "8", "circle.circle"),
+    Distro("centos-stream-9", "CentOS", "Stream 9", "squareshape.split.2x2"),
+    Distro("opensuse-leap-15", "openSUSE", "Leap 15", "lizard.fill"),
+    Distro("experimental/opensuse-tumbleweed", "openSUSE", "Tumbleweed · Preview", "lizard.fill"),
+    Distro("docker-rootful", "Docker", "Rootful Engine", "docker"),
   ]
 }
+enum GuestShell: String, CaseIterable, Hashable {
+  case `default` = "default"
+  case bash = "/bin/bash"
+  case zsh = "/bin/zsh"
+  case sh = "/bin/sh"
+  var label: String {
+    switch self {
+    case .default: "Default"
+    case .bash: "bash"
+    case .zsh: "zsh"
+    case .sh: "sh"
+    }
+  }
+}
+enum MountMode: String, CaseIterable, Hashable {
+  case none = "none"
+  case readOnly = "ro"
+  case readWrite = "rw"
+  var label: String {
+    switch self {
+    case .none: "Off"
+    case .readOnly: "Read-only"
+    case .readWrite: "Read & Write"
+    }
+  }
+}
+
 struct Machine: Identifiable {
   let id: String, status: String, distro: Distro, cpu: Int, ram: Int, disk: Int
+  let rosetta: Bool, nested: Bool, mount: MountMode
+  let shell: GuestShell, sshPort: Int, dns: String
   var running: Bool { status == "Running" }
   init?(_ row: Substring) {
     let fields = row.split(separator: "\t").map(String.init)
-    guard fields.count == 6, let d = Distro.all.first(where: { $0.id == fields[2] }),
+    guard fields.count >= 6, let d = Distro.all.first(where: { $0.id == fields[2] }),
       let c = Int(fields[3]), let r = Int(fields[4]), let s = Int(fields[5])
     else { return nil }
-    (id, status, distro, cpu, ram, disk) = (fields[0], fields[1], d, c, r, s)
+    let ros = fields.count > 6 ? fields[6] == "1" : false
+    let nest = fields.count > 7 ? fields[7] == "1" : false
+    let mnt = fields.count > 8 ? (MountMode(rawValue: fields[8]) ?? .none) : .none
+    let sh = fields.count > 9 ? (GuestShell(rawValue: fields[9]) ?? .default) : .default
+    let port = fields.count > 10 ? (Int(fields[10]) ?? 0) : 0
+    let dnsVal = fields.count > 11 ? fields[11] : "auto"
+    (id, status, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns) = (
+      fields[0], fields[1], d, c, r, s, ros, nest, mnt, sh, port, dnsVal
+    )
   }
 }
 
@@ -88,6 +157,9 @@ enum Engine {
   @Published var busy: Activity?
   @Published var minimized = false
   @Published var dialog: Confirmation?
+  @Published var editing: Machine?
+  @Published var cloning: Machine?
+  @Published var sshSheet = false
   @Published var settings = false
   @Published var benchmark = false
   @Published var notice: String?
@@ -102,13 +174,13 @@ enum Engine {
     }
   }
   @Published var error: String?
-  @Published var showTour = !UserDefaults.standard.bool(forKey: "tour3Finished")
+  @Published var showTour = !UserDefaults.standard.bool(forKey: "tour4Finished")
   var focused: Machine? { machines.first { $0.id == selected } }
   var active: Session? { tabs.first { $0.id == current && $0.machine == selected } }
   private var loaded = false
   private var counter = 0
   func finishTour() {
-    UserDefaults.standard.set(true, forKey: "tour3Finished")
+    UserDefaults.standard.set(true, forKey: "tour4Finished")
     showTour = false
   }
   func refresh() async {
@@ -118,12 +190,15 @@ enum Engine {
       let list = try await Engine.run(["list"])
       machines = list.split(separator: "\n").compactMap(Machine.init)
       let live = Set(machines.filter(\.running).map(\.id))
-      for tab in tabs.filter({ !live.contains($0.machine) }) { close(tab) }
-      if loaded, let selected, !machines.contains(where: { $0.id == selected }) {
+      for tab in tabs.filter({ $0.remote == nil && !live.contains($0.machine) }) { close(tab) }
+      if loaded, active?.remote == nil, let selected,
+        !machines.contains(where: { $0.id == selected })
+      {
         select(machines.first?.id)
       }
       if !loaded {
         loaded = true
+        guard active?.remote == nil else { return }
         select(
           UserDefaults.standard.string(forKey: "lastMachine").flatMap { key in
             machines.first { $0.id == key }?.id
@@ -190,6 +265,79 @@ enum Engine {
     dialog = nil
     perform(request.machine.id, action: request.action, typed: typed)
   }
+  func update(
+    _ machine: Machine, cpu: Int, ram: Int, disk: Int, rosetta: Bool, nested: Bool,
+    mount: MountMode, shell: GuestShell = .default, sshPort: Int = 0, dns: String = "auto"
+  ) {
+    guard busy == nil, !refreshing else { return }
+    editing = nil
+    var stages = [Activity.Phase]()
+    if machine.running { stages.append(.stop) }
+    stages += [.edit, .refresh]
+    minimized = false
+    notice = nil
+    busy = Activity(name: machine.id, title: "Update machine", stages: stages)
+    Task {
+      defer {
+        busy = nil
+        minimized = false
+      }
+      do {
+        if stages.contains(.stop) {
+          busy?.advance(.stop)
+          try await track(["stop", machine.id])
+          for tab in tabs.filter({ $0.machine == machine.id }) { close(tab) }
+        }
+        busy?.advance(.edit)
+        let cleanDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await track([
+          "edit", machine.id, String(cpu), String(ram), String(disk),
+          rosetta ? "1" : "0", nested ? "1" : "0", mount.rawValue,
+          shell.rawValue, String(sshPort), cleanDNS.isEmpty ? "auto" : cleanDNS,
+        ])
+        busy?.advance(.refresh)
+        await refresh()
+        notify("\(machine.id) settings updated")
+      } catch {
+        let message = error.localizedDescription
+        await refresh()
+        self.error = message
+      }
+    }
+  }
+  func clone(_ machine: Machine, to newName: String) {
+    guard busy == nil, !refreshing else { return }
+    cloning = nil
+    var stages = [Activity.Phase]()
+    if machine.running { stages.append(.stop) }
+    stages += [.clone, .refresh]
+    minimized = false
+    notice = nil
+    busy = Activity(name: newName, title: "Clone machine", stages: stages)
+    Task {
+      defer {
+        busy = nil
+        minimized = false
+      }
+      do {
+        if stages.contains(.stop) {
+          busy?.advance(.stop)
+          try await track(["stop", machine.id])
+          for tab in tabs.filter({ $0.machine == machine.id }) { close(tab) }
+        }
+        busy?.advance(.clone)
+        try await track(["clone", machine.id, newName])
+        busy?.advance(.refresh)
+        await refresh()
+        if machines.contains(where: { $0.id == newName }) { select(newName) }
+        notify("\(newName) cloned from \(machine.id)")
+      } catch {
+        let message = error.localizedDescription
+        await refresh()
+        self.error = message
+      }
+    }
+  }
   private func perform(
     _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = ""
   ) {
@@ -200,6 +348,7 @@ enum Engine {
     if create != nil { stages.append(.configure) }
     if action != nil && machine?.running == true { stages.append(.stop) }
     if action == .delete { stages.append(.delete) }
+    if action == .reset { stages.append(.reset) }
     if action == nil || action == .restart {
       let disk = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         ".mac-sl/vms/\(name)/disk")
@@ -234,6 +383,10 @@ enum Engine {
             UserDefaults.standard.removeObject(forKey: "lastMachine")
           }
         }
+        if action == .reset {
+          busy?.advance(.reset)
+          try await track(["reset", name, "--confirm", typed])
+        }
         if stages.contains(.boot) {
           busy?.advance(stages.contains(.image) ? .image : .boot)
           try await track(["start", name])
@@ -249,7 +402,10 @@ enum Engine {
           if !minimized || selected == nil || selected == name { open(name) }
           notify("\(name) is running")
         } else {
-          notify(action == .delete ? "\(name) deleted" : "\(name) saved and stopped")
+          notify(
+            action == .delete
+              ? "\(name) deleted"
+              : action == .reset ? "\(name) factory reset" : "\(name) saved and stopped")
         }
       } catch {
         let message = error.localizedDescription
@@ -267,8 +423,15 @@ enum Engine {
     focus(tab)
     tab.connect()
   }
+  func connect(_ destination: SSHDestination) {
+    counter += 1
+    let tab = Session(machine: "ssh:" + destination.label, index: counter, remote: destination)
+    tabs.append(tab)
+    focus(tab)
+    tab.connect()
+  }
   func focus(_ tab: Session) {
-    select(tab.machine)
+    if tab.remote != nil { selected = tab.machine } else { select(tab.machine) }
     current = tab.id
   }
   func close(_ tab: Session) {
@@ -279,6 +442,7 @@ enum Engine {
         focus(next)
       } else {
         current = nil
+        if tab.remote != nil { select(machines.first?.id) }
       }
     }
   }

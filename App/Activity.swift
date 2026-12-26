@@ -96,12 +96,14 @@ struct Download {
 enum MachineAction: String, Identifiable {
   case stop = "Save & Stop"
   case restart = "Restart"
+  case reset = "Factory reset"
   case delete = "Delete machine"
   var id: String { rawValue }
   var icon: String {
     switch self {
     case .stop: "stop.fill"
     case .restart: "arrow.clockwise"
+    case .reset: "arrow.counterclockwise"
     case .delete: "trash"
     }
   }
@@ -109,7 +111,8 @@ enum MachineAction: String, Identifiable {
 struct Confirmation: Identifiable {
   let id = UUID()
   let action: MachineAction, machine: Machine
-  func accepts(_ typed: String) -> Bool { action != .delete || typed == machine.id }
+  var requiresName: Bool { action == .delete || action == .reset }
+  func accepts(_ typed: String) -> Bool { !requiresName || typed == machine.id }
 }
 
 struct Activity: Identifiable {
@@ -119,6 +122,9 @@ struct Activity: Identifiable {
     case boot = "Boot Linux"
     case shell = "Prepare shell"
     case stop = "Shut down Linux"
+    case edit = "Update machine"
+    case clone = "Clone machine"
+    case reset = "Factory reset"
     case delete = "Delete machine"
     case refresh = "Refresh machines"
   }

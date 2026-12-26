@@ -13,14 +13,23 @@ cat > "$dir/limactl" <<'SCRIPT'
 #!/bin/bash
 case "$1" in
 create) mkdir -p "$LIMA_HOME/demo";touch "$LIMA_HOME/demo/lima.yaml";;
+edit) test "$2" = -y && test "$3" = demo && test -e "$LIMA_HOME/demo/stopped" || exit 13;;
+clone) test "$2" = -y && test "$3" = demo && test -n "$4" && test -e "$LIMA_HOME/demo/stopped" || exit 14
+mkdir -p "$LIMA_HOME/$4"; touch "$LIMA_HOME/$4/lima.yaml" "$LIMA_HOME/$4/stopped";;
+factory-reset) test "$2" = -y && test "$3" = demo && test -e "$LIMA_HOME/demo/stopped" || exit 15;;
 stop) test "$3" = demo || exit 3; touch "$LIMA_HOME/demo/stopped";;
 start) test "$3" = demo || exit 3; test -e "$LIMA_HOME/demo/lima.yaml" || exit 4; rm -f "$LIMA_HOME/demo/stopped";;
-delete) test "$2" = -y && test "$3" = demo && test -e "$LIMA_HOME/demo/stopped" || exit 10
-test ! -f "$LIMA_HOME/demo/blocked" || exit 11
-rm "$LIMA_HOME/demo/lima.yaml" "$LIMA_HOME/demo/stopped"; rmdir "$LIMA_HOME/demo";;
-list) [[ -e "$LIMA_HOME/demo/lima.yaml" ]] || exit 0
-status=Running; if [[ -e "$LIMA_HOME/demo/stopped" ]]; then status=Stopped; fi
-printf 'demo\t%s\n' "$status";;
+delete) test "$2" = -y && test -n "$3" && test -e "$LIMA_HOME/$3/stopped" || exit 10
+test ! -f "$LIMA_HOME/$3/blocked" || exit 11
+rm "$LIMA_HOME/$3/lima.yaml" "$LIMA_HOME/$3/stopped"; rmdir "$LIMA_HOME/$3";;
+list)
+for d in "$LIMA_HOME"/*; do
+  [[ -e "$d/lima.yaml" ]] || continue
+  n=$(basename "$d")
+  if [[ -n "${4:-}" && "$4" != "$n" ]]; then continue; fi
+  status=Running; if [[ -e "$d/stopped" ]]; then status=Stopped; fi
+  printf '%s\t%s\n' "$n" "$status"
+done;;
 shell) test -t 0 || exit 1
 while read -r cmd value; do echo "result-$value"; done;;
 *) exit 2;;
@@ -32,6 +41,12 @@ if HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24; then exit 1; fi
 expect_failure() { if HOME="$temp" "$dir/msl" "$@"; then echo "Unexpected success" >&2; exit 1; fi; }
 expect_failure delete demo --confirm demo
 HOME="$temp" "$dir/msl" stop demo
+expect_failure edit demo 4 4 16 1 0 none
+HOME="$temp" "$dir/msl" edit demo 4 4 32 1 1 ro
+HOME="$temp" "$dir/msl" clone demo demo-copy
+HOME="$temp" "$dir/msl" delete demo-copy --confirm demo-copy
+HOME="$temp" "$dir/msl" reset demo --confirm demo
+HOME="$temp" "$dir/msl" edit demo 2 2 32 0 0 none
 expect_failure delete demo
 expect_failure delete demo --confirm wrong
 expect_failure delete ../demo --confirm ../demo
@@ -40,7 +55,19 @@ expect_failure delete demo --confirm demo
 test -f "$temp/.mac-sl/demo.spec"
 rm "$temp/.mac-sl/vms/demo/blocked"
 HOME="$temp" "$dir/msl" start demo
-swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour}.swift Tests/Smoke.swift -o "$temp/test"
+swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH}.swift Tests/Smoke.swift -o "$temp/test"
+# Keep SSH tests local, including on Macs with custom SSH profiles.
+mv "$dir/msl" "$dir/msl-real"
+cat > "$dir/msl" <<'WRAPPER'
+#!/bin/bash
+if [[ "$1" == ssh ]]; then
+  [[ "$2" == 192.0.2.1 && "$3" == demo && "$4" == 2222 && -t 0 ]] || exit 12
+  while read -r line; do printf 'remote-%s\n' "$line"; done
+  exit 0
+fi
+exec "$0-real" "$@"
+WRAPPER
+chmod +x "$dir/msl"
 HOME="$temp" "$temp/test"
 
 test ! -e "$temp/.mac-sl/demo.spec"
