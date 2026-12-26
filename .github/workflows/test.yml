@@ -8,24 +8,59 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    name: Swift app and Rust engine
+  rust-checks:
+    name: Rust fmt, clippy & unit tests
     runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path Engine/Cargo.toml --check
+      - name: Run Clippy with warnings as errors
+        run: cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Run all Rust unit tests (QCOW2, DEFLATE, SHA-256, ISO 9660, APFS CoW, daemon, SSH)
+        run: cargo test --manifest-path Engine/Cargo.toml --offline -- --nocapture
+
+  swift-and-hypervisor:
+    name: Swift desktop, msl-vz hypervisor & assets
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Compile desktop app and native VZ hypervisor runner
+        run: |
+          mkdir -p .build/cache
+          swiftc -module-cache-path .build/cache -swift-version 5 -target arm64-apple-macosx14.0 -O -whole-module-optimization App/*.swift -o .build/MAC-SL
+          swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -parse-as-library Hypervisor/msl-vz.swift -o .build/msl-vz
+          codesign --force --sign - --entitlements App/MAC-SL.entitlements .build/msl-vz
+          codesign --verify --strict .build/msl-vz
+      - name: Compile & generate AppIcon and lint plists
+        run: |
+          swiftc -module-cache-path .build/cache Scripts/Icon.swift -o .build/icon
+          .build/icon
+          plutil -lint App/Info.plist
+          plutil -lint App/MAC-SL.entitlements
+      - name: Validate SVG assets XML
+        run: |
+          python3 -c 'import xml.etree.ElementTree as ET, glob
+          files = sorted(glob.glob("docs/assets/*.svg"))
+          assert files, "No SVG assets found"
+          for f in files:
+              ET.parse(f)
+              print("VALID SVG:", f)'
+
+  integration-tests:
+    name: End-to-end engine, daemon, VZ & PTY smoke tests
+    runs-on: macos-26
+    needs: [rust-checks, swift-and-hypervisor]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Check Rust formatting and warnings
-        run: |
-          cargo fmt --manifest-path Engine/Cargo.toml --check
-          cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
-      - name: Compile desktop app and icon generator
-        run: |
-          mkdir -p .build/cache
-          swiftc -module-cache-path .build/cache -swift-version 5 -target arm64-apple-macosx14.0 App/*.swift -o .build/MAC-SL
-          swiftc -module-cache-path .build/cache Scripts/Icon.swift -o .build/icon
-          .build/icon
-          plutil -lint App/Info.plist
-      - name: Test engine, terminal, SSH and tour with isolated fixtures
+      - name: Run isolated test suite
         run: ./Tests/test.sh

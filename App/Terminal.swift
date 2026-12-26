@@ -383,6 +383,7 @@ struct ConsoleView: NSViewRepresentable {
     var cellHeight: CGFloat = 17
     var lastRevision = -1
     var lastBounds = CGSize.zero
+    var attrCache = [Int: [NSAttributedString.Key: Any]]()
     func syncFont(_ size: Int) {
       guard cachedSize != size else { return }
       cachedSize = size
@@ -390,6 +391,22 @@ struct ConsoleView: NSViewRepresentable {
       boldFont = NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .bold)
       cellWidth = ("M" as NSString).size(withAttributes: [.font: regularFont]).width
       cellHeight = ceil(NSLayoutManager().defaultLineHeight(for: regularFont))
+      attrCache.removeAll(keepingCapacity: true)
+    }
+    func attributes(for key: Int) -> [NSAttributedString.Key: Any] {
+      if let cached = attrCache[key] { return cached }
+      var attrs: [NSAttributedString.Key: Any] = [
+        .font: key >= 128 ? boldFont : regularFont,
+        .foregroundColor: ConsoleView.colors[key % 8],
+      ]
+      let bg = (key % 128) / 8 - 1
+      if bg >= 0 { attrs[.backgroundColor] = ConsoleView.colors[bg] }
+      if key >= 256 {
+        attrs[.backgroundColor] = NSColor(Color.neon)
+        attrs[.foregroundColor] = NSColor.black
+      }
+      attrCache[key] = attrs
+      return attrs
     }
   }
   func makeCoordinator() -> Coordinator { Coordinator() }
@@ -425,21 +442,12 @@ struct ConsoleView: NSViewRepresentable {
     let console = session.console
     let result = NSMutableAttributedString()
     var line = ""
+    line.reserveCapacity(console.columns * 4)
     var last = -1
     func flush() {
       guard !line.isEmpty else { return }
-      var attrs: [NSAttributedString.Key: Any] = [
-        .font: last >= 128 ? coord.boldFont : coord.regularFont,
-        .foregroundColor: Self.colors[last % 8],
-      ]
-      let bg = (last % 128) / 8 - 1
-      if bg >= 0 { attrs[.backgroundColor] = Self.colors[bg] }
-      if last >= 256 {
-        attrs[.backgroundColor] = NSColor(Color.neon)
-        attrs[.foregroundColor] = NSColor.black
-      }
-      result.append(NSAttributedString(string: line, attributes: attrs))
-      line = ""
+      result.append(NSAttributedString(string: line, attributes: coord.attributes(for: last)))
+      line.removeAll(keepingCapacity: true)
     }
     let lines = (console.savedScreen == nil ? console.history : []) + console.screen
     for (j, row) in lines.enumerated() {

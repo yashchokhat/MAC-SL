@@ -38,15 +38,14 @@ struct MenuBarPanel: View {
   }
 
   func refreshStats() async {
-    let liveVMs = store.machines.filter(\.running)
     var updated = [String: (pid: Int, rss: Int64, threads: Int)]()
-    for vm in liveVMs {
-      if let out = try? await Engine.run(["stats", vm.id]) {
-        let parts = out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t")
-        if parts.count >= 4, let pid = Int(parts[0]), let rss = Int64(parts[1]),
-          let threads = Int(parts[3])
+    if let out = try? await Engine.run(["stats"]) {
+      for line in out.split(separator: "\n") {
+        let parts = line.split(separator: "\t")
+        if parts.count >= 5, let pid = Int(parts[1]), let rss = Int64(parts[2]),
+          let threads = Int(parts[4])
         {
-          updated[vm.id] = (pid, rss, threads)
+          updated[String(parts[0])] = (pid, rss, threads)
         }
       }
     }

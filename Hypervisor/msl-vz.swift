@@ -39,7 +39,7 @@ final class ConsoleBridge {
       close(fd)
       throw POSIXError(.ENAMETOOLONG)
     }
-    _ = withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+    withUnsafeMutableBytes(of: &addr.sun_path) { buf in
       socketPath.utf8.enumerated().forEach { i, b in buf[i] = b }
     }
     let bindResult = withUnsafePointer(to: &addr) { ptr in
@@ -242,8 +242,13 @@ func buildVMConfig(dir: URL, cfg: NativeConfig, bridge: ConsoleBridge) throws
       // Handle SIGTERM/SIGINT with graceful ACPI requestStop()
       signal(SIGTERM, SIG_IGN)
       signal(SIGINT, SIG_IGN)
+      signal(SIGUSR1, SIG_IGN)
+      signal(SIGUSR2, SIG_IGN)
       let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: queue)
       let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: queue)
+      let sigPause = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: queue)
+      let sigReclaim = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: queue)
+      let stateURL = dir.appendingPathComponent("state.vzm")
       let stopHandler = {
         if vm.canRequestStop {
           try? vm.requestStop()
@@ -258,21 +263,90 @@ func buildVMConfig(dir: URL, cfg: NativeConfig, bridge: ConsoleBridge) throws
       }
       sigTerm.setEventHandler(handler: stopHandler)
       sigInt.setEventHandler(handler: stopHandler)
+      sigPause.setEventHandler {
+        if #available(macOS 14.0, *) {
+          vm.pause { pauseResult in
+            switch pauseResult {
+            case .success:
+              vm.saveMachineStateTo(url: stateURL) { saveErr in
+                cleanup()
+                if let saveErr {
+                  fputs("VZ state save failed: \(saveErr.localizedDescription)\n", stderr)
+                  exit(1)
+                }
+                print("VZ_PAUSED\t\(cfg.name)")
+                fflush(stdout)
+                exit(0)
+              }
+            case .failure(let err):
+              fputs("VZ pause failed: \(err.localizedDescription)\n", stderr)
+            }
+          }
+        } else {
+          stopHandler()
+        }
+      }
+      sigReclaim.setEventHandler {
+        if let balloon = vm.memoryBalloonDevices.first
+          as? VZVirtioTraditionalMemoryBalloonDevice
+        {
+          let floor = UInt64(512) * 1024 * 1024
+          let half = vmConfig.memorySize / 2
+          let target = max(floor, half)
+          balloon.targetVirtualMachineMemorySize = target
+          print("VZ_RECLAIMED\t\(target)")
+          fflush(stdout)
+        }
+      }
       sigTerm.resume()
       sigInt.resume()
+      sigPause.resume()
+      sigReclaim.resume()
 
       try Data("\(getpid())\n".utf8).write(to: pidURL)
       queue.async {
-        vm.start { result in
-          switch result {
-          case .success:
-            print("VZ_RUNNING\t\(cfg.name)\t\(getpid())")
-            fflush(stdout)
-          case .failure(let err):
-            cleanup()
-            fputs("VZ boot failed: \(err.localizedDescription)\n", stderr)
-            exit(1)
+        let coldStart = {
+          vm.start { result in
+            switch result {
+            case .success:
+              print("VZ_RUNNING\t\(cfg.name)\t\(getpid())")
+              fflush(stdout)
+            case .failure(let err):
+              cleanup()
+              fputs("VZ boot failed: \(err.localizedDescription)\n", stderr)
+              exit(1)
+            }
           }
+        }
+        if #available(macOS 14.0, *),
+          FileManager.default.fileExists(atPath: stateURL.path)
+        {
+          vm.restoreMachineStateFrom(url: stateURL) { restoreErr in
+            if let restoreErr {
+              fputs(
+                "VZ state restore failed, falling back to cold boot: \(restoreErr.localizedDescription)\n",
+                stderr)
+              try? FileManager.default.removeItem(at: stateURL)
+              coldStart()
+              return
+            }
+            vm.resume { resumeResult in
+              switch resumeResult {
+              case .success:
+                try? FileManager.default.removeItem(at: stateURL)
+                print("VZ_RESUMED\t\(cfg.name)\t\(getpid())")
+                fflush(stdout)
+              case .failure(let err):
+                fputs(
+                  "VZ resume failed, falling back to cold boot: \(err.localizedDescription)\n",
+                  stderr)
+                try? FileManager.default.removeItem(at: stateURL)
+                coldStart()
+              }
+            }
+          }
+        } else {
+          coldStart()
         }
       }
       dispatchMain()

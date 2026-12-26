@@ -263,6 +263,200 @@ pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn clonefile(src: *const std::ffi::c_char, dst: *const std::ffi::c_char, flags: u32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Sends a control signal (`SIGTERM=15` ACPI stop, `SIGUSR1=30` pause+save, `SIGUSR2=31` balloon
+/// reclaim) to a running native `msl-vz` process tracked by `vz.pid`.
+pub fn signal_native_vm(vz_root: &Path, name: &str, sig: i32) -> Result<(), String> {
+    let pid_file = vz_root.join(name).join("vz.pid");
+    if !pid_file.is_file() || pid_file.is_symlink() {
+        return Err("Native VZ machine is not running.".into());
+    }
+    let pid = fs::read_to_string(&pid_file)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "Corrupted vz.pid file.".to_string())?;
+    if !crate::fastpath::pid_alive(pid) {
+        return Err("Native VZ machine is not running.".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if unsafe { kill(pid, sig) } != 0 {
+            return Err(format!(
+                "Failed to signal native VZ process {pid}: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, sig);
+        Err("Native VZ signaling is only supported on macOS.".into())
+    }
+}
+
+fn parse_config_disk_gib(cfg_json: &str) -> Option<u64> {
+    for line in cfg_json.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("\"diskGiB\":") {
+            return rest.trim().trim_end_matches(',').trim().parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+/// Pools an unpacked golden base `.raw` image in `cache_root/vz-base/<sha256>.raw` and clones it
+/// instantly into `vz_root/<name>/disk.raw` using APFS Copy-on-Write (`clonefile(2)`).
+pub fn prepare_vm_disk_from_qcow2(
+    vz_root: &Path,
+    cache_root: &Path,
+    name: &str,
+    qcow2_path: &Path,
+) -> Result<u64, String> {
+    let vm_dir = vz_root.join(name);
+    let cfg_path = vm_dir.join("config.json");
+    if !vm_dir.is_dir() || vm_dir.is_symlink() || !cfg_path.is_file() {
+        return Err("Native VZ machine not found. Run `msl vz-init` first.".into());
+    }
+    if !qcow2_path.is_file() {
+        return Err("QCOW2 source image not found.".into());
+    }
+    let pid_file = vm_dir.join("vz.pid");
+    if let Ok(pid_text) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = pid_text.trim().parse::<i32>() {
+            if crate::fastpath::pid_alive(pid) {
+                return Err("Stop the native VZ machine before replacing its disk.".into());
+            }
+        }
+    }
+    let hash = crate::sha256::hash_file(qcow2_path)
+        .map_err(|e| format!("Failed to hash QCOW2 image: {e}"))?;
+    let base_dir = cache_root.join("vz-base");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base_dir)
+        .map_err(|e| e.to_string())?;
+    let base_raw = base_dir.join(format!("{hash}.raw"));
+    if !base_raw.is_file() {
+        let part = base_dir.join(format!("{hash}.raw.part"));
+        if let Err(e) = crate::qcow2::unpack_qcow2_to_raw(qcow2_path, &part, None) {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        fs::rename(&part, &base_raw).map_err(|e| format!("Cannot commit base image: {e}"))?;
+    }
+
+    let disk_raw = vm_dir.join("disk.raw");
+    if disk_raw.exists() {
+        fs::remove_file(&disk_raw).map_err(|e| e.to_string())?;
+    }
+    clone_or_copy(&base_raw, &disk_raw)?;
+
+    let cfg_text = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+    if let Some(gib) = parse_config_disk_gib(&cfg_text) {
+        ensure_sparse_raw_disk(&disk_raw, gib)?;
+    }
+    fs::metadata(&disk_raw)
+        .map(|m| m.len())
+        .map_err(|e| e.to_string())
+}
+
+/// Performs an instant 0-byte APFS Copy-on-Write clone on macOS, falling back to `fs::copy`
+/// only when the underlying filesystem does not support `clonefile(2)` (`ENOTSUP`).
+fn clone_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        if let (Ok(c_src), Ok(c_dst)) = (
+            CString::new(src.as_os_str().as_bytes()),
+            CString::new(dst.as_os_str().as_bytes()),
+        ) {
+            if unsafe { clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) } == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(45 /* ENOTSUP */) {
+                return Err(format!("APFS clone failed: {err}"));
+            }
+        }
+    }
+    fs::copy(src, dst)
+        .map(|_| ())
+        .map_err(|e| format!("Copy failed: {e}"))
+}
+
+/// Creates an instant APFS CoW snapshot of a stopped native VZ machine (`disk.raw`, `efi-vars.fd`,
+/// updated `config.json`, and freshly generated `seed.iso`).
+pub fn snapshot_native_vm(vz_root: &Path, src: &str, dst: &str) -> Result<(), String> {
+    let src_dir = vz_root.join(src);
+    let dst_dir = vz_root.join(dst);
+    if !src_dir.is_dir() || src_dir.is_symlink() || !src_dir.join("config.json").is_file() {
+        return Err("Cannot verify the source native VZ machine.".into());
+    }
+    if dst_dir.exists() {
+        return Err("A native VZ machine or snapshot already uses this name.".into());
+    }
+    let pid_file = src_dir.join("vz.pid");
+    if let Ok(pid_text) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = pid_text.trim().parse::<i32>() {
+            if crate::fastpath::pid_alive(pid) {
+                return Err("Stop the native VZ machine before taking a snapshot.".into());
+            }
+        }
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dst_dir)
+        .map_err(|e| e.to_string())?;
+
+    let cleanup = |dir: &Path| {
+        let _ = fs::remove_dir_all(dir);
+    };
+    let disk_src = src_dir.join("disk.raw");
+    if disk_src.is_file() {
+        if let Err(e) = clone_or_copy(&disk_src, &dst_dir.join("disk.raw")) {
+            cleanup(&dst_dir);
+            return Err(e);
+        }
+    }
+    let efi_src = src_dir.join("efi-vars.fd");
+    if efi_src.is_file() {
+        if let Err(e) = clone_or_copy(&efi_src, &dst_dir.join("efi-vars.fd")) {
+            cleanup(&dst_dir);
+            return Err(e);
+        }
+    }
+    let cfg_text = match fs::read_to_string(src_dir.join("config.json")) {
+        Ok(t) => t,
+        Err(e) => {
+            cleanup(&dst_dir);
+            return Err(e.to_string());
+        }
+    };
+    let updated_cfg = cfg_text.replace(
+        &format!("\"name\": \"{src}\""),
+        &format!("\"name\": \"{dst}\""),
+    );
+    let rosetta = cfg_text.contains("\"rosetta\": true");
+    if let Err(e) = fs::write(dst_dir.join("config.json"), updated_cfg) {
+        cleanup(&dst_dir);
+        return Err(e.to_string());
+    }
+    if let Err(e) = build_cidata_iso(dst, rosetta, &dst_dir.join("seed.iso")) {
+        cleanup(&dst_dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Bridges stdin/stdout directly to a running native `msl-vz` VirtioConsole Unix socket (zero SSH!).
 pub fn attach_console(socket_path: &Path) -> Result<(), String> {
     let stream = UnixStream::connect(socket_path)
@@ -370,5 +564,89 @@ mod tests {
         assert!(ensure_sparse_raw_disk(&raw, 16).is_err());
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn snapshots_native_vm_with_apfs_clonefile() {
+        let vz_root = std::env::temp_dir().join(format!("macsl-snap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&vz_root);
+        let spec = NativeVmSpec {
+            name: "base",
+            template: "ubuntu-24.04",
+            cpus: 2,
+            ram_gib: 2,
+            disk_gib: 16,
+            rosetta: true,
+            nested: false,
+        };
+        init_native_vm(&vz_root, &spec).unwrap();
+        snapshot_native_vm(&vz_root, "base", "snap-1").unwrap();
+        assert!(vz_root.join("snap-1/disk.raw").is_file());
+        assert!(vz_root.join("snap-1/seed.iso").is_file());
+        let cfg = fs::read_to_string(vz_root.join("snap-1/config.json")).unwrap();
+        assert!(cfg.contains("\"name\": \"snap-1\""));
+        assert!(snapshot_native_vm(&vz_root, "base", "snap-1").is_err());
+        let _ = fs::remove_dir_all(&vz_root);
+    }
+
+    #[test]
+    fn pools_golden_base_image_with_clonefile() {
+        let tmp = std::env::temp_dir().join(format!("macsl-pool-{}", std::process::id()));
+        let vz_root = tmp.join("vz");
+        let cache_root = tmp.join("cache");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // Build minimal synthetic QCOW2 v3 image (2 clusters of 4096 bytes)
+        let cluster_bits: u32 = 12;
+        let cluster_size = 1usize << cluster_bits;
+        let virtual_size = cluster_size as u64;
+        let mut img = vec![0u8; cluster_size * 4];
+        img[0..4].copy_from_slice(b"QFI\xfb");
+        img[4..8].copy_from_slice(&3u32.to_be_bytes());
+        img[20..24].copy_from_slice(&cluster_bits.to_be_bytes());
+        img[24..32].copy_from_slice(&virtual_size.to_be_bytes());
+        img[36..40].copy_from_slice(&1u32.to_be_bytes());
+        img[40..48].copy_from_slice(&(cluster_size as u64).to_be_bytes());
+        img[cluster_size..cluster_size + 8]
+            .copy_from_slice(&((cluster_size * 2) as u64).to_be_bytes());
+        img[cluster_size * 2..cluster_size * 2 + 8]
+            .copy_from_slice(&((cluster_size * 3) as u64).to_be_bytes());
+        let marker = b"GOLDEN-BASE-POOL";
+        img[cluster_size * 3..cluster_size * 3 + marker.len()].copy_from_slice(marker);
+
+        let qcow_path = tmp.join("golden.qcow2");
+        fs::write(&qcow_path, &img).unwrap();
+
+        let spec = NativeVmSpec {
+            name: "pooled-vm",
+            template: "ubuntu-24.04",
+            cpus: 2,
+            ram_gib: 2,
+            disk_gib: 8,
+            rosetta: false,
+            nested: false,
+        };
+        init_native_vm(&vz_root, &spec).unwrap();
+        let final_len =
+            prepare_vm_disk_from_qcow2(&vz_root, &cache_root, "pooled-vm", &qcow_path).unwrap();
+        assert_eq!(final_len, 8 * 1024 * 1024 * 1024);
+
+        // Verify base image was cached under cache/vz-base/
+        let base_entries: Vec<_> = fs::read_dir(cache_root.join("vz-base"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(base_entries.len(), 1);
+
+        // Verify marker bytes were cloned into disk.raw
+        let mut head = [0u8; 16];
+        File::open(vz_root.join("pooled-vm/disk.raw"))
+            .unwrap()
+            .read_exact(&mut head)
+            .unwrap();
+        assert_eq!(&head, marker);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -1,5 +1,7 @@
 // MAC-SL's process boundary. Only known templates and validated arguments reach Lima.
+mod daemon;
 mod fastpath;
+mod qcow2;
 mod sha256;
 mod vz;
 
@@ -45,8 +47,42 @@ const DISTROS: &[&str] = &[
     "experimental/opensuse-tumbleweed",
     "docker-rootful",
 ];
+const CATALOG_OUTPUT: &[u8] = b"\
+ubuntu-24.04\n\
+debian-13\n\
+fedora-45\n\
+alpine-3.25\n\
+archlinux\n\
+rocky-9\n\
+almalinux-9\n\
+opensuse-leap-16\n\
+centos-stream-10\n\
+oraclelinux-9\n\
+docker\n\
+k3s\n\
+ubuntu-26.04\n\
+ubuntu-26.10\n\
+ubuntu-25.10\n\
+ubuntu-22.04\n\
+debian-12\n\
+debian-11\n\
+experimental/debian-sid\n\
+fedora-44\n\
+fedora-43\n\
+experimental/fedora-rawhide\n\
+alpine-3.24\n\
+rocky-10\n\
+rocky-8\n\
+almalinux-10\n\
+almalinux-8\n\
+oraclelinux-10\n\
+oraclelinux-8\n\
+centos-stream-9\n\
+opensuse-leap-15\n\
+experimental/opensuse-tumbleweed\n\
+docker-rootful\n";
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats NAME | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | info | prune | catalog";
+const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -290,16 +326,23 @@ fn dir_size(path: &std::path::Path) -> u64 {
     }
     total
 }
+fn verify_stopped(bin: &std::path::Path, home: &std::path::Path, name: &str) -> Result<bool> {
+    if let Some(status) = fastpath::fast_vm_status(&home.join(name)) {
+        return Ok(status == "Stopped");
+    }
+    let state = Command::new(bin)
+        .env("LIMA_HOME", home)
+        .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(state.status.success()
+        && String::from_utf8_lossy(&state.stdout).trim() == format!("{name}\tStopped"))
+}
 fn run(a: &[String]) -> Result<()> {
     let op = a.first().map(String::as_str).unwrap_or("help");
     if op == "catalog" {
         use io::Write;
-        let mut out = io::BufWriter::new(io::stdout().lock());
-        for d in DISTROS {
-            let _ = out.write_all(d.as_bytes());
-            let _ = out.write_all(b"\n");
-        }
-        let _ = out.flush();
+        let _ = io::stdout().lock().write_all(CATALOG_OUTPUT);
         return Ok(());
     }
     if matches!(op, "--help" | "help" | "-h") {
@@ -387,10 +430,95 @@ fn run(a: &[String]) -> Result<()> {
         }
         return vz::spawn_vz_runner(&runner, &vm_dir);
     }
+    if op == "stats" && a.len() == 1 {
+        use io::Write;
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if valid(stem) {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        let mut stdout = io::BufWriter::new(io::stdout().lock());
+        for name in names {
+            if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&home.join(&name)) {
+                let _ = writeln!(stdout, "{name}\t{pid}\t{rss}\t{cpu_ns}\t{threads}");
+            }
+        }
+        let _ = stdout.flush();
+        return Ok(());
+    }
     if op == "vz-console" {
         let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
         let sock = root.join("vz").join(name).join("console.sock");
         return vz::attach_console(&sock);
+    }
+    if op == "vz-snapshot" {
+        if a.len() != 3 || !valid(&a[1]) || !valid(&a[2]) || a[1] == a[2] {
+            return Err("Enter unique valid source and snapshot machine names.".into());
+        }
+        let vz_root = root.join("vz");
+        return vz::snapshot_native_vm(&vz_root, &a[1], &a[2]);
+    }
+    if op == "vz-unpack" {
+        if !(a.len() == 3 || a.len() == 4) {
+            return Err(USAGE.into());
+        }
+        let min_gib = match a.get(3) {
+            Some(s) => Some(
+                s.parse::<u64>()
+                    .ok()
+                    .filter(|v| (1..=512).contains(v))
+                    .ok_or("Disk size must be 1–512 GiB.")?,
+            ),
+            None => None,
+        };
+        let size = qcow2::unpack_qcow2_to_raw(
+            std::path::Path::new(&a[1]),
+            std::path::Path::new(&a[2]),
+            min_gib,
+        )?;
+        println!("UNPACKED\t{size}");
+        return Ok(());
+    }
+    if op == "vz-prepare" {
+        if a.len() != 3 || !valid(&a[1]) {
+            return Err(USAGE.into());
+        }
+        let size = vz::prepare_vm_disk_from_qcow2(
+            &root.join("vz"),
+            &cache_dir,
+            &a[1],
+            std::path::Path::new(&a[2]),
+        )?;
+        println!("PREPARED\t{}\t{size}", a[1]);
+        return Ok(());
+    }
+    if matches!(op, "vz-pause" | "vz-reclaim" | "vz-stop") {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let sig = match op {
+            "vz-pause" => 30,   // SIGUSR1: pause & saveMachineStateTo(state.vzm)
+            "vz-reclaim" => 31, // SIGUSR2: VirtioBalloon dynamic RAM reclaim
+            _ => 15,            // SIGTERM: graceful ACPI requestStop()
+        };
+        return vz::signal_native_vm(&root.join("vz"), name, sig);
+    }
+    if op == "daemon" {
+        return daemon::serve(&root, &home, &cache_dir);
+    }
+    if op == "query" {
+        let cmd_name = a.get(1).map(String::as_str).ok_or(USAGE)?;
+        let resp = daemon::query(&root, cmd_name)?;
+        print!("{resp}");
+        return Ok(());
     }
     fs::DirBuilder::new()
         .recursive(true)
@@ -474,14 +602,7 @@ fn run(a: &[String]) -> Result<()> {
                         ));
                     }
                 }
-                let state = Command::new(&bin)
-                    .env("LIMA_HOME", &home)
-                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if !state.status.success()
-                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
-                {
+                if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before editing its resources.".into());
                 }
                 let status = cmd.args(args).status().map_err(|e| e.to_string())?;
@@ -521,14 +642,7 @@ fn run(a: &[String]) -> Result<()> {
                 if target_spec.exists() || target_yaml.exists() {
                     return Err("An environment already uses this name.".into());
                 }
-                let state = Command::new(&bin)
-                    .env("LIMA_HOME", &home)
-                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if !state.status.success()
-                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
-                {
+                if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before cloning it.".into());
                 }
                 let status = cmd
@@ -552,14 +666,7 @@ fn run(a: &[String]) -> Result<()> {
                 {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
-                let state = Command::new(&bin)
-                    .env("LIMA_HOME", &home)
-                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if !state.status.success()
-                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
-                {
+                if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before factory resetting it.".into());
                 }
                 let status = cmd
@@ -585,14 +692,7 @@ fn run(a: &[String]) -> Result<()> {
                 {
                     return Err("Cannot verify the MAC-SL machine. Nothing was deleted.".into());
                 }
-                let state = Command::new(&bin)
-                    .env("LIMA_HOME", &home)
-                    .args(["list", "--format", "{{.Name}}\t{{.Status}}", name])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if !state.status.success()
-                    || String::from_utf8_lossy(&state.stdout).trim() != format!("{name}\tStopped")
-                {
+                if !verify_stopped(&bin, &home, name)? {
                     return Err("The machine must be stopped before it can be deleted. Refresh its status and try again.".into());
                 }
                 let result = cmd
@@ -712,6 +812,11 @@ extern "C" {
     fn ioctl(fd: i32, request: u64, ...) -> i32;
 }
 fn main() -> ExitCode {
+    if env::args_os().nth(1).is_some_and(|a| a == "catalog") && env::args_os().len() == 2 {
+        use io::Write;
+        let _ = io::stdout().lock().write_all(CATALOG_OUTPUT);
+        return ExitCode::SUCCESS;
+    }
     match run(&env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
@@ -844,5 +949,10 @@ mod tests {
         ]
         .map(String::from);
         assert!(edit_args(&bad_dns, "/Users/demo").is_err());
+    }
+    #[test]
+    fn catalog_output_matches_distros() {
+        let expected = format!("{}\n", DISTROS.join("\n"));
+        assert_eq!(CATALOG_OUTPUT, expected.as_bytes());
     }
 }

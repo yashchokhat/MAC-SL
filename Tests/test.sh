@@ -61,14 +61,28 @@ fast_list=$(HOME="$temp" "$dir/msl" list)
 echo "$fast_list" | grep -q '^demo	Running	'
 fast_stats=$(HOME="$temp" "$dir/msl" stats demo)
 echo "$fast_stats" | grep -Eq '^[0-9]+	[0-9]+	[0-9]+	[0-9]+$'
+batch_stats=$(HOME="$temp" "$dir/msl" stats)
+echo "$batch_stats" | grep -Eq '^demo	[0-9]+	[0-9]+	[0-9]+	[0-9]+$'
 rm -f "$temp/.mac-sl/vms/demo/ha.pid"
 test "$(HOME="$temp" "$dir/msl" stats demo)" = "stopped"
 test "$(HOME="$temp" "$dir/msl" prefetch demo)" = "PREFETCH_SKIP"
-# Verify Option 3 Native VZ initialization (ISO 9660 cidata + sparse raw disk + config.json)
+# Verify Option 3 Native VZ initialization & APFS CoW snapshot
 HOME="$temp" "$dir/msl" vz-init native-lab ubuntu-24.04 2 2 16 1 0
 test -f "$temp/.mac-sl/vz/native-lab/config.json"
 test -f "$temp/.mac-sl/vz/native-lab/seed.iso"
 test -f "$temp/.mac-sl/vz/native-lab/disk.raw"
+HOME="$temp" "$dir/msl" vz-snapshot native-lab native-snap
+test -f "$temp/.mac-sl/vz/native-snap/config.json"
+test -f "$temp/.mac-sl/vz/native-snap/seed.iso"
+test -f "$temp/.mac-sl/vz/native-snap/disk.raw"
+# Verify persistent zero-spawn Rust control daemon over Unix socket
+HOME="$temp" "$dir/msl" daemon &
+dpid=$!
+for _ in $(seq 1 30); do [[ -S "$temp/.mac-sl/msl.sock" ]] && break; sleep 0.05; done
+test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
+test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "33"
+test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
+wait "$dpid"
 swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH}.swift Tests/Smoke.swift -o "$temp/test"
 # Keep SSH tests local, including on Macs with custom SSH profiles.
 mv "$dir/msl" "$dir/msl-real"
