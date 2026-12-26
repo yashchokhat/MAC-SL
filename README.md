@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#download--install-macos-apple-silicon">Download DMG</a> ·
   <a href="#app-interface--visual-showcase">Interface</a> ·
   <a href="#linux-os-catalog-15-families--49-templates">Linux Catalog</a> ·
   <a href="#features">Features</a> ·
@@ -29,6 +30,7 @@
 
 ## Table of Contents
 
+- [Download & Install (macOS Apple Silicon)](#download--install-macos-apple-silicon)
 - [Overview](#overview)
 - [MAC-SL vs WSL 2](#mac-sl-vs-wsl-2)
 - [App Interface & Visual Showcase](#app-interface--visual-showcase)
@@ -50,6 +52,26 @@
 - [Local Development & Testing](#local-development--testing)
 - [Security Invariants & Limitations](#security-invariants--limitations)
 - [Author & Repository](#author--repository)
+
+---
+
+## Download & Install (macOS Apple Silicon)
+
+Download the ready-to-install macOS Apple Silicon (ARM64) disk image directly from this repository:
+
+| File | Size | Purpose |
+|---|---|---|
+| **[`dist/MAC-SL-0.5.0-arm64.dmg`](dist/MAC-SL-0.5.0-arm64.dmg)** | 27 MB | Compressed macOS installer (`MAC-SL.app` + `/Applications` shortcut + `LICENSE`) |
+| **[`dist/MAC-SL-0.5.0-arm64.dmg.sha256`](dist/MAC-SL-0.5.0-arm64.dmg.sha256)** | — | SHA-256 verification checksum |
+
+### Install Steps
+1. Open **`dist/MAC-SL-0.5.0-arm64.dmg`**.
+2. Drag **`MAC-SL.app`** into **`Applications`**.
+3. Verify the checksum if desired:
+   ```sh
+   shasum -a 256 -c dist/MAC-SL-0.5.0-arm64.dmg.sha256
+   ```
+4. Launch **MAC-SL** from Applications. *(Local builds are ad-hoc signed; if macOS Gatekeeper warns on first launch, right-click → **Open** or run `xattr -dr com.apple.quarantine /Applications/MAC-SL.app`.)*
 
 ---
 
