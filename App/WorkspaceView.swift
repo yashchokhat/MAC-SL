@@ -195,6 +195,10 @@ struct Setup: View {
   @ViewState private var disk = 24
   @ViewState private var rosetta = false
   @ViewState private var nested = false
+  @ViewState private var guiMode = false
+  @ViewState private var desktopEnv: DesktopEnvironment = .xfce
+  @ViewState private var guiUser = ""
+  @ViewState private var guiPass = ""
   @ViewState private var edited = false
   @ViewState private var initialized = false
   @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
@@ -216,9 +220,12 @@ struct Setup: View {
     }
   }
   func apply(_ p: Profile) {
-    cpu = min(maxCPU, p.sizes.0)
-    ram = min(maxRAM, p.sizes.1)
-    disk = p.sizes.2
+    let minCPU = guiMode ? desktopEnv.recommended.cpu : 1
+    let minRAM = guiMode ? desktopEnv.recommended.ram : 1
+    let minDisk = guiMode ? desktopEnv.recommended.disk : 8
+    cpu = min(maxCPU, max(minCPU, p.sizes.0))
+    ram = min(maxRAM, max(minRAM, p.sizes.1))
+    disk = max(minDisk, p.sizes.2)
   }
   var choices: some View {
     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10)
@@ -316,6 +323,110 @@ struct Setup: View {
             }
           }
           VStack(alignment: .leading, spacing: 12) {
+            Cap("Environment mode")
+            HStack(spacing: 12) {
+              Button {
+                guiMode = false
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "apple.terminal.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(!guiMode ? Color.neon : .white.opacity(0.75))
+                    .frame(width: 40, height: 40)
+                    .background(
+                      (!guiMode ? Color.neon.opacity(0.14) : Color.white.opacity(0.06)),
+                      in: RoundedRectangle(cornerRadius: 10))
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text("CLI Only").font(.system(size: 14, weight: .semibold))
+                    Text("Headless ARM64 Linux · fastest boot & lowest RAM")
+                      .font(.caption).foregroundStyle(Color.muted)
+                  }
+                  Spacer(minLength: 0)
+                  Image(systemName: !guiMode ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(!guiMode ? Color.neon : .white.opacity(0.22))
+                }
+                .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Highlight(active: !guiMode))
+              }
+              .accessibilityAddTraits(!guiMode ? .isSelected : [])
+
+              Button {
+                guiMode = true
+                let rec = desktopEnv.recommended
+                if cpu < min(maxCPU, rec.cpu) { cpu = min(maxCPU, rec.cpu) }
+                if ram < min(maxRAM, rec.ram) { ram = min(maxRAM, rec.ram) }
+                if disk < rec.disk { disk = rec.disk }
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "macwindow")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(guiMode ? Color.neon : .white.opacity(0.75))
+                    .frame(width: 40, height: 40)
+                    .background(
+                      (guiMode ? Color.neon.opacity(0.14) : Color.white.opacity(0.06)),
+                      in: RoundedRectangle(cornerRadius: 10))
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text("GUI + CLI").font(.system(size: 14, weight: .semibold))
+                    Text("Full desktop display + terminal & full-screen mode")
+                      .font(.caption).foregroundStyle(Color.muted)
+                  }
+                  Spacer(minLength: 0)
+                  Image(systemName: guiMode ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(guiMode ? Color.neon : .white.opacity(0.22))
+                }
+                .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Highlight(active: guiMode))
+              }
+              .accessibilityAddTraits(guiMode ? .isSelected : [])
+            }
+            if guiMode {
+              VStack(alignment: .leading, spacing: 10) {
+                Cap("Desktop environment")
+                HStack(spacing: 10) {
+                  ForEach(DesktopEnvironment.allCases) { de in
+                    let active = desktopEnv == de
+                    Button {
+                      desktopEnv = de
+                      let rec = de.recommended
+                      if cpu < min(maxCPU, rec.cpu) { cpu = min(maxCPU, rec.cpu) }
+                      if ram < min(maxRAM, rec.ram) { ram = min(maxRAM, rec.ram) }
+                      if disk < rec.disk { disk = rec.disk }
+                    } label: {
+                      VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                          Text(de.label).font(.system(size: 13, weight: .semibold))
+                          Spacer(minLength: 4)
+                          Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(active ? Color.neon : .white.opacity(0.22))
+                        }
+                        Text(de.subtitle).font(.caption2).foregroundStyle(Color.muted).lineLimit(1)
+                      }
+                      .padding(11).frame(maxWidth: .infinity, alignment: .leading)
+                      .modifier(Highlight(active: active))
+                    }
+                  }
+                }
+                Cap("Linux account (optional)")
+                HStack(spacing: 10) {
+                  TextField("Username (blank = auto-login)", text: $guiUser)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12).frame(height: 36).glass(9, 0.05)
+                  SecureField("Password (optional)", text: $guiPass)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12).frame(height: 36).glass(9, 0.05)
+                }
+                Text(
+                  "Leave blank for instant auto-login. If you set a username or password, your desktop screen stays visible while enabling sudo and lock-screen authentication."
+                )
+                .font(.caption)
+                .foregroundStyle(Color.muted)
+              }
+              .padding(13)
+              .glass(12, 0.03)
+            }
+          }
+          VStack(alignment: .leading, spacing: 12) {
             Cap("Virtualization")
             HStack(spacing: 12) {
               Toggle(isOn: $rosetta) {
@@ -352,7 +463,11 @@ struct Setup: View {
             create: [
               distro.id, String(cpu), String(ram), String(disk),
               rosetta ? "1" : "0", nested ? "1" : "0", "none",
-            ])
+              "default", "0", "auto", guiMode ? "1" : "0", desktopEnv.rawValue,
+            ],
+            desktopEnv: guiMode ? desktopEnv : nil,
+            guiUser: guiMode ? guiUser : "",
+            guiPass: guiMode ? guiPass : "")
         } label: {
           Label("Start Linux", systemImage: "play.fill")
         }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
@@ -402,17 +517,35 @@ struct Overview: View {
                 vm.running ? Color.neon : Color.muted)
             }
             Text(vm.id).font(.system(size: 36, weight: .bold)).lineLimit(1).minimumScaleFactor(0.55)
-            Text(vm.distro.name + " " + vm.distro.version + "  ·  ARM64").foregroundStyle(
-              Color.muted)
-            Button {
-              if vm.running { store.open(vm.id) } else { store.launch(vm.id) }
-            } label: {
-              Label(
-                vm.running ? "Open terminal" : "Start Linux",
-                systemImage: vm.running ? "terminal" : "play.fill")
-            }.buttonStyle(MainButton()).disabled(
-              store.refreshing || store.busy?.name == vm.id || (!vm.running && store.busy != nil)
-            ).padding(.top, 9)
+            Text(
+              vm.distro.name + " " + vm.distro.version
+                + (vm.gui ? "  ·  \(vm.desktopEnv.label)  ·  ARM64" : "  ·  ARM64")
+            ).foregroundStyle(Color.muted)
+            HStack(spacing: 10) {
+              Button {
+                if vm.running {
+                  if vm.gui { store.viewMode[vm.id] = true }
+                  store.open(vm.id)
+                } else {
+                  store.launch(vm.id)
+                }
+              } label: {
+                Label(
+                  vm.running ? (vm.gui ? "Open desktop" : "Open terminal") : "Start Linux",
+                  systemImage: vm.running
+                    ? (vm.gui ? "macwindow" : "apple.terminal.fill") : "play.fill")
+              }.buttonStyle(MainButton()).disabled(
+                store.refreshing || store.busy?.name == vm.id || (!vm.running && store.busy != nil)
+              )
+              if vm.running && vm.gui {
+                Button {
+                  store.viewMode[vm.id] = false
+                  store.open(vm.id)
+                } label: {
+                  Label("Terminal", systemImage: "apple.terminal.fill")
+                }.buttonStyle(QuietButton())
+              }
+            }.padding(.top, 9)
           }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26)
           MachineArt(distro: vm.distro, running: vm.running).frame(maxWidth: 410).frame(height: 222)
         }.frame(minHeight: 232).background(
@@ -437,6 +570,11 @@ struct Overview: View {
           metric("Disk limit", "internaldrive", "\(vm.disk) GiB")
         }.glass(14, 0.042)
         HStack(spacing: 10) {
+          if vm.gui {
+            Label("GUI + CLI · \(vm.desktopEnv.label)", systemImage: "macwindow")
+              .foregroundStyle(Color.neon)
+              .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.05)
+          }
           Label(
             "Rosetta: \(vm.rosetta ? "On" : "Off")",
             systemImage: "cpu.fill"
@@ -515,46 +653,122 @@ struct Overview: View {
 }
 struct MachineView: View {
   @ObservedObject var store: Workspace
+  @Environment(\.openWindow) private var openWindow
   let vm: Machine
   @AppStorage("showStatus") private var status = true
+  var showingDesktop: Bool {
+    vm.gui && (store.viewMode[vm.id] ?? true)
+  }
+  func enterFullScreen() {
+    store.desktopFullScreen = true
+    if let win = NSApp.windows.first(where: {
+      $0.isVisible && $0.canBecomeMain && !$0.title.contains("Desktop")
+    }),
+      !win.styleMask.contains(.fullScreen)
+    {
+      win.toggleFullScreen(nil)
+    }
+  }
+  func detachDesktop() {
+    store.detachedVMs.insert(vm.id)
+    openWindow(id: "desktop-window", value: vm.id)
+    NSApp.activate(ignoringOtherApps: true)
+  }
   var body: some View {
     if let tab = store.active {
-      VStack(spacing: 14) {
-        HStack(spacing: 12) {
-          DistroIcon(d: vm.distro)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(vm.id).font(.headline)
-            Text(vm.distro.name + " " + vm.distro.version).font(.caption).foregroundStyle(
-              Color.muted)
-          }
-          Spacer()
-          Button {
-            store.current = nil
-          } label: {
-            Label("Overview", systemImage: "square.grid.2x2")
-          }.buttonStyle(QuietButton())
-          Button {
-            store.dialog = Confirmation(action: .stop, machine: vm)
-          } label: {
-            Label("Save & Stop", systemImage: "stop.fill")
-          }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
-          Menu {
-            Actions(store: store, vm: vm)
-          } label: {
-            Image(systemName: "ellipsis").frame(width: 35, height: 34).glass(9)
-          }
-          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(
-            "Machine actions")
-        }
-        TerminalPane(session: tab).id(tab.id)
-        if status {
-          HStack {
-            Label("ARM64", systemImage: "cpu").foregroundStyle(Color.neon)
+      if store.desktopFullScreen && showingDesktop {
+        LinuxDisplayPane(vm: vm, store: store)
+          .ignoresSafeArea()
+      } else {
+        VStack(spacing: 14) {
+          HStack(spacing: 12) {
+            DistroIcon(d: vm.distro)
+            VStack(alignment: .leading, spacing: 4) {
+              Text(vm.id).font(.headline)
+              Text(vm.distro.name + " " + vm.distro.version).font(.caption).foregroundStyle(
+                Color.muted)
+            }
             Spacer()
-            Text("\(vm.cpu) vCPU   /   \(vm.ram) GiB RAM   /   \(vm.disk) GiB disk")
-          }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
-        }
-      }.padding(.horizontal, 20).padding(.bottom, 17).padding(.top, 8)
+            if vm.gui {
+              HStack(spacing: 4) {
+                Button {
+                  store.viewMode[vm.id] = true
+                } label: {
+                  Label("Desktop", systemImage: "macwindow")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(showingDesktop ? Color.ink : Color.muted)
+                    .padding(.horizontal, 11).frame(height: 28)
+                    .background(
+                      showingDesktop ? Color.neon : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 7))
+                }
+                Button {
+                  store.viewMode[vm.id] = false
+                } label: {
+                  Label("Terminal", systemImage: "apple.terminal.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(!showingDesktop ? Color.ink : Color.muted)
+                    .padding(.horizontal, 11).frame(height: 28)
+                    .background(
+                      !showingDesktop ? Color.neon : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 7))
+                }
+              }
+              .padding(3)
+              .glass(10, 0.055)
+              if showingDesktop {
+                Button {
+                  detachDesktop()
+                } label: {
+                  Label("Detach", systemImage: "macwindow.on.rectangle")
+                }
+                .buttonStyle(QuietButton())
+                .help("Open Linux desktop in a dedicated full-resolution window")
+                Button {
+                  enterFullScreen()
+                } label: {
+                  Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(QuietButton())
+                .help("Expand Linux desktop to full screen")
+              }
+            }
+            Button {
+              store.current = nil
+            } label: {
+              Label("Overview", systemImage: "square.grid.2x2")
+            }.buttonStyle(QuietButton())
+            Button {
+              store.dialog = Confirmation(action: .stop, machine: vm)
+            } label: {
+              Label("Save & Stop", systemImage: "stop.fill")
+            }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
+            Menu {
+              Actions(store: store, vm: vm)
+            } label: {
+              Image(systemName: "ellipsis").frame(width: 35, height: 34).glass(9)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(
+              "Machine actions")
+          }
+          if showingDesktop {
+            LinuxDisplayPane(vm: vm, store: store).id("gui-\(vm.id)")
+          } else {
+            TerminalPane(session: tab).id(tab.id)
+          }
+          if status {
+            HStack {
+              Label(
+                showingDesktop ? "\(vm.desktopEnv.label) · GUI + CLI · ARM64" : "ARM64",
+                systemImage: "cpu"
+              )
+                .foregroundStyle(Color.neon)
+              Spacer()
+              Text("\(vm.cpu) vCPU   /   \(vm.ram) GiB RAM   /   \(vm.disk) GiB disk")
+            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
+          }
+        }.padding(.horizontal, 20).padding(.bottom, 17).padding(.top, 8)
+      }
     } else {
       Overview(store: store, vm: vm)
     }
@@ -614,10 +828,15 @@ struct Root: View {
       if store.showTour {
         Tour(store: store)
       } else {
+        let hideChrome =
+          store.desktopFullScreen && store.active != nil && (store.focused?.gui == true)
+          && (store.viewMode[store.focused?.id ?? ""] ?? true)
         HStack(spacing: 0) {
-          Sidebar(store: store)
+          if !hideChrome {
+            Sidebar(store: store)
+          }
           VStack(spacing: 0) {
-            if !store.tabs.isEmpty {
+            if !store.tabs.isEmpty && !hideChrome {
               TabStrip(store: store).transition(change)
             }
             if let tab = store.active, let destination = tab.remote {
@@ -663,7 +882,15 @@ struct Root: View {
     } message: {
       Text(store.error ?? "")
     }
-    .task { await store.refresh() }
+    .task {
+      await store.refresh()
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        if store.busy == nil && !store.refreshing {
+          await store.refresh()
+        }
+      }
+    }
   }
 }
 @main struct MacSLApp: App {
@@ -706,6 +933,12 @@ struct Root: View {
               || store.settings || store.benchmark)
         }
       }
+    WindowGroup("Linux Desktop", id: "desktop-window", for: String.self) { $vmID in
+      if let vmID {
+        DetachedDesktopView(vmID: vmID, store: store)
+      }
+    }
+    .defaultSize(width: 1440, height: 900)
     MenuBarExtra {
       MenuBarPanel(store: store)
     } label: {

@@ -121,6 +121,7 @@ struct Activity: Identifiable {
     case image = "Prepare Linux image"
     case boot = "Boot Linux"
     case shell = "Prepare shell"
+    case desktop = "Set up Linux desktop"
     case stop = "Shut down Linux"
     case edit = "Update machine"
     case clone = "Clone machine"

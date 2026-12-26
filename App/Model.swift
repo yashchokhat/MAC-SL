@@ -81,10 +81,38 @@ enum MountMode: String, CaseIterable, Hashable {
   }
 }
 
+enum DesktopEnvironment: String, CaseIterable, Identifiable, Hashable {
+  case xfce = "xfce"
+  case gnome = "gnome"
+  case kde = "kde"
+  var id: String { rawValue }
+  var label: String {
+    switch self {
+    case .xfce: "XFCE4"
+    case .gnome: "Ubuntu / GNOME"
+    case .kde: "KDE Plasma"
+    }
+  }
+  var subtitle: String {
+    switch self {
+    case .xfce: "Fast & lightweight · lowest RAM"
+    case .gnome: "Full Ubuntu-style desktop"
+    case .kde: "Modern, customizable Plasma"
+    }
+  }
+  var recommended: (cpu: Int, ram: Int, disk: Int) {
+    switch self {
+    case .xfce: (2, 4, 32)
+    case .gnome, .kde: (4, 6, 48)
+    }
+  }
+}
+
 struct Machine: Identifiable {
   let id: String, status: String, distro: Distro, cpu: Int, ram: Int, disk: Int
   let rosetta: Bool, nested: Bool, mount: MountMode
   let shell: GuestShell, sshPort: Int, dns: String
+  let gui: Bool, guiPort: Int, desktopEnv: DesktopEnvironment
   var running: Bool { status == "Running" }
   init?(_ row: Substring) {
     let fields = row.split(separator: "\t").map(String.init)
@@ -97,26 +125,37 @@ struct Machine: Identifiable {
     let sh = fields.count > 9 ? (GuestShell(rawValue: fields[9]) ?? .default) : .default
     let port = fields.count > 10 ? (Int(fields[10]) ?? 0) : 0
     let dnsVal = fields.count > 11 ? fields[11] : "auto"
-    (id, status, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns) = (
-      fields[0], fields[1], d, c, r, s, ros, nest, mnt, sh, port, dnsVal
+    let guiFlag = fields.count > 12 ? fields[12] == "1" : false
+    let gPort = fields.count > 13 ? (Int(fields[13]) ?? 0) : 0
+    let de = fields.count > 14 ? (DesktopEnvironment(rawValue: fields[14]) ?? .xfce) : .xfce
+    (
+      id, status, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns, gui, guiPort,
+      desktopEnv
+    ) = (
+      fields[0], fields[1], d, c, r, s, ros, nest, mnt, sh, port, dnsVal, guiFlag, gPort, de
     )
   }
 }
 
 enum Engine {
   static let url = Bundle.main.resourceURL!.appendingPathComponent("runtime/bin/msl")
-  static func run(_ args: [String], onLine: (@MainActor @Sendable (String) -> Void)? = nil)
-    async throws -> String
-  {
+  static func run(
+    _ args: [String], env: [String: String] = [:],
+    onLine: (@MainActor @Sendable (String) -> Void)? = nil
+  ) async throws -> String {
     try await Task.detached(priority: .userInitiated) {
       let task = Process()
       let pipe = Pipe()
       task.executableURL = url
       task.arguments = args
+      if !env.isEmpty {
+        task.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
+      }
       task.standardOutput = pipe
       task.standardError = pipe
       task.standardInput = FileHandle.nullDevice
       try task.run()
+      try? pipe.fileHandleForWriting.close()
       var log = ""
       var pending = Data()
       while true {
@@ -156,6 +195,9 @@ enum Engine {
   @Published var current: UUID?
   @Published var busy: Activity?
   @Published var minimized = false
+  @Published var desktopFullScreen = false
+  @Published var detachedVMs = Set<String>()
+  @Published var viewMode = [String: Bool]()
   @Published var dialog: Confirmation?
   @Published var editing: Machine?
   @Published var cloning: Machine?
@@ -211,9 +253,9 @@ enum Engine {
     if let name { UserDefaults.standard.set(name, forKey: "lastMachine") }
     current = tabs.first { $0.machine == name }?.id
   }
-  private func track(_ args: [String]) async throws {
+  private func track(_ args: [String], env: [String: String] = [:]) async throws {
     let id = busy?.id
-    _ = try await Engine.run(args) { [weak self] line in
+    _ = try await Engine.run(args, env: env) { [weak self] line in
       if self?.busy?.id == id { self?.busy?.received(line) }
     }
   }
@@ -256,8 +298,11 @@ enum Engine {
       try? await Task.sleep(nanoseconds: 750_000_000)
     }
   }
-  func launch(_ name: String, create: [String]? = nil) {
-    perform(name, create: create)
+  func launch(
+    _ name: String, create: [String]? = nil, desktopEnv: DesktopEnvironment? = nil,
+    guiUser: String = "", guiPass: String = ""
+  ) {
+    perform(name, create: create, desktopEnv: desktopEnv, guiUser: guiUser, guiPass: guiPass)
   }
   func stop(_ name: String) { perform(name, action: .stop) }
   func confirm(_ request: Confirmation, typed: String) {
@@ -294,6 +339,7 @@ enum Engine {
           "edit", machine.id, String(cpu), String(ram), String(disk),
           rosetta ? "1" : "0", nested ? "1" : "0", mount.rawValue,
           shell.rawValue, String(sshPort), cleanDNS.isEmpty ? "auto" : cleanDNS,
+          machine.gui ? "1" : "0", machine.desktopEnv.rawValue,
         ])
         busy?.advance(.refresh)
         await refresh()
@@ -339,7 +385,8 @@ enum Engine {
     }
   }
   private func perform(
-    _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = ""
+    _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = "",
+    desktopEnv: DesktopEnvironment? = nil, guiUser: String = "", guiPass: String = ""
   ) {
     guard busy == nil, !refreshing else { return }
     let machine = machines.first { $0.id == name }
@@ -349,6 +396,9 @@ enum Engine {
     if action != nil && machine?.running == true { stages.append(.stop) }
     if action == .delete { stages.append(.delete) }
     if action == .reset { stages.append(.reset) }
+    let isGUI =
+      (create.flatMap { $0.count > 10 ? $0[10] == "1" : nil } ?? false) || (machine?.gui == true)
+    let chosenDE = desktopEnv ?? machine?.desktopEnv ?? .xfce
     if action == nil || action == .restart {
       let disk = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         ".mac-sl/vms/\(name)/disk")
@@ -356,6 +406,7 @@ enum Engine {
         stages.append(.image)
       }
       stages += [.boot, .shell]
+      if isGUI { stages.append(.desktop) }
     }
     stages.append(.refresh)
     let title = action?.rawValue ?? (create == nil ? "Start Linux" : "Set up Linux")
@@ -396,6 +447,15 @@ enum Engine {
           }
           try await track(["start", name])
           busy?.advance(.shell)
+          if stages.contains(.desktop) {
+            busy?.advance(.desktop)
+            var setupArgs = ["desktop-setup", name, chosenDE.rawValue]
+            let cleanUser = guiUser.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanUser.isEmpty { setupArgs.append(cleanUser) }
+            let setupEnv = guiPass.isEmpty ? [:] : ["MACSL_GUI_PASS": guiPass]
+            try await track(setupArgs, env: setupEnv)
+            viewMode[name] = true
+          }
         }
         busy?.advance(.refresh)
         await refresh()
@@ -404,7 +464,10 @@ enum Engine {
             error = "Linux did not report a running machine. Refresh its status or retry."
             return
           }
-          if !minimized || selected == nil || selected == name { open(name) }
+          if !minimized || selected == nil || selected == name {
+            if isGUI { viewMode[name] = true }
+            open(name)
+          }
           notify("\(name) is running")
         } else {
           notify(
@@ -421,7 +484,10 @@ enum Engine {
     }
   }
   func open(_ name: String) {
-    guard machines.contains(where: { $0.id == name && $0.running }) else { return }
+    guard let vm = machines.first(where: { $0.id == name && $0.running }) else { return }
+    if vm.gui && viewMode[name] == nil {
+      viewMode[name] = true
+    }
     counter += 1
     let tab = Session(machine: name, index: counter)
     tabs.append(tab)

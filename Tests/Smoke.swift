@@ -95,7 +95,9 @@ import Foundation
         && reopened.focused?.nested == true && reopened.focused?.mount == .readOnly)
     reopened.launch("demo")
     for _ in 0..<100 where reopened.busy != nil { try await Task.sleep(nanoseconds: 50_000_000) }
-    precondition(reopened.busy == nil && reopened.error == nil && reopened.focused?.running == true)
+    precondition(
+      reopened.busy == nil && reopened.error == nil && reopened.focused?.running == true,
+      "busy=\(String(describing: reopened.busy)) error=\(String(describing: reopened.error)) status=\(String(describing: reopened.focused?.status))")
     precondition(reopened.active?.machine == "demo")
     let restart = Confirmation(action: .restart, machine: reopened.focused!)
     reopened.dialog = restart

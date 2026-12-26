@@ -81,8 +81,9 @@ centos-stream-9\n\
 opensuse-leap-15\n\
 experimental/opensuse-tumbleweed\n\
 docker-rootful\n";
+const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -105,6 +106,23 @@ fn check_resources(cpus: &str, ram: &str, disk: &str) -> Result<(u32, u32, u32)>
         .collect::<Result<_>>()?;
     Ok((parsed[0], parsed[1], parsed[2]))
 }
+fn valid_linux_user(u: &str) -> bool {
+    (1..=32).contains(&u.len())
+        && (u.as_bytes()[0].is_ascii_lowercase() || u.as_bytes()[0] == b'_')
+        && u.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+fn parse_desktop(s: &str) -> Result<&'static str> {
+    match s {
+        "xfce" => Ok("xfce"),
+        "gnome" => Ok("gnome"),
+        "kde" => Ok("kde"),
+        _ => Err("Invalid desktop environment.".into()),
+    }
+}
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 struct ExtraOpts {
     rosetta: &'static str,
     nested: &'static str,
@@ -112,6 +130,16 @@ struct ExtraOpts {
     shell: String,
     ssh_port: u16,
     dns: String,
+    gui: &'static str,
+    desktop: &'static str,
+}
+fn gui_port_for(name: &str) -> u16 {
+    let mut hash: u32 = 2166136261;
+    for b in name.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16777619);
+    }
+    6080 + (hash % 100) as u16
 }
 fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
     if a.is_empty() {
@@ -122,9 +150,11 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
             shell: "default".into(),
             ssh_port: 0,
             dns: "auto".into(),
+            gui: "0",
+            desktop: "xfce",
         });
     }
-    if a.len() != 3 && a.len() != 6 {
+    if a.len() != 3 && a.len() != 6 && a.len() != 7 && a.len() != 8 {
         return Err(USAGE.into());
     }
     let rosetta = match a[0].as_str() {
@@ -141,7 +171,7 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
         "none" | "ro" | "rw" => a[2].clone(),
         _ => return Err("Invalid shared folder mode.".into()),
     };
-    let (shell, ssh_port, dns) = if a.len() == 6 {
+    let (shell, ssh_port, dns) = if a.len() >= 6 {
         if !SHELLS.contains(&a[3].as_str()) {
             return Err("Invalid guest login shell.".into());
         }
@@ -158,6 +188,20 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
     } else {
         ("default".into(), 0, "auto".into())
     };
+    let gui = if a.len() >= 7 {
+        match a[6].as_str() {
+            "0" => "0",
+            "1" => "1",
+            _ => return Err("Invalid GUI mode option.".into()),
+        }
+    } else {
+        "0"
+    };
+    let desktop = if a.len() >= 8 {
+        parse_desktop(&a[7])?
+    } else {
+        "xfce"
+    };
     Ok(ExtraOpts {
         rosetta,
         nested,
@@ -165,9 +209,11 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
         shell,
         ssh_port,
         dns,
+        gui,
+        desktop,
     })
 }
-fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, home_dir: &str) {
+fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, name: &str, home_dir: &str) {
     args.push(format!(
         "--rosetta={}",
         if opts.rosetta == "1" { "true" } else { "false" }
@@ -197,9 +243,13 @@ fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, home_dir: &str) {
     if opts.dns != "auto" {
         args.push(format!("--dns={}", opts.dns));
     }
+    if opts.gui == "1" {
+        let port = gui_port_for(name);
+        args.push(format!("--port-forward={port}:6080,static=true"));
+    }
 }
 fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
-    if !(a.len() == 5 || a.len() == 8 || a.len() == 11)
+    if !(a.len() == 5 || a.len() == 8 || a.len() == 11 || a.len() == 12 || a.len() == 13)
         || !valid(&a[0])
         || !DISTROS.contains(&a[1].as_str())
     {
@@ -220,12 +270,12 @@ fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
     if !matches!(a[1].as_str(), "docker" | "docker-rootful" | "k3s") {
         args.push("--containerd=none".into());
     }
-    append_extra(&mut args, &extra, home_dir);
+    append_extra(&mut args, &extra, &a[0], home_dir);
     args.push(format!("template:{}", a[1]));
     Ok((args, extra))
 }
 fn edit_args(a: &[String], home_dir: &str) -> Result<(Vec<String>, u32, ExtraOpts)> {
-    if !(a.len() == 7 || a.len() == 10) || !valid(&a[0]) {
+    if !(a.len() == 7 || a.len() == 10 || a.len() == 11 || a.len() == 12) || !valid(&a[0]) {
         return Err(USAGE.into());
     }
     let (cpus, ram, disk) = check_resources(&a[1], &a[2], &a[3])?;
@@ -238,7 +288,7 @@ fn edit_args(a: &[String], home_dir: &str) -> Result<(Vec<String>, u32, ExtraOpt
         format!("--memory={ram}"),
         format!("--disk={disk}"),
     ];
-    append_extra(&mut args, &extra, home_dir);
+    append_extra(&mut args, &extra, &a[0], home_dir);
     Ok((args, disk, extra))
 }
 fn terminal(mut cmd: Command) -> Result<()> {
@@ -556,9 +606,14 @@ fn run(a: &[String]) -> Result<()> {
                     .write(true)
                     .open(&spec)
                     .map_err(|e| format!("Cannot reserve {name}: {e}"))?;
+                let gui_port = if extra.gui == "1" {
+                    gui_port_for(name)
+                } else {
+                    0
+                };
                 writeln!(
                     file,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     a[2],
                     a[3],
                     a[4],
@@ -568,7 +623,10 @@ fn run(a: &[String]) -> Result<()> {
                     extra.mount,
                     extra.shell,
                     extra.ssh_port,
-                    extra.dns
+                    extra.dns,
+                    extra.gui,
+                    gui_port,
+                    extra.desktop
                 )
                 .map_err(|e| e.to_string())?;
                 let status = cmd.status();
@@ -609,8 +667,31 @@ fn run(a: &[String]) -> Result<()> {
                 if !status.success() {
                     return Err("Could not update machine settings.".into());
                 }
+                let gui_flag = if a.len() >= 12 {
+                    extra.gui
+                } else if parts.get(10) == Some(&"1") {
+                    "1"
+                } else {
+                    "0"
+                };
+                let gui_port = if gui_flag == "1" {
+                    gui_port_for(name)
+                } else {
+                    0
+                };
+                let desktop_val = if a.len() >= 13 {
+                    extra.desktop
+                } else if let Some(d) = parts.get(12) {
+                    if DESKTOPS.contains(d) {
+                        *d
+                    } else {
+                        "xfce"
+                    }
+                } else {
+                    "xfce"
+                };
                 let updated = format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                     parts[0],
                     a[2],
                     a[3],
@@ -620,7 +701,10 @@ fn run(a: &[String]) -> Result<()> {
                     extra.mount,
                     extra.shell,
                     extra.ssh_port,
-                    extra.dns
+                    extra.dns,
+                    gui_flag,
+                    gui_port,
+                    desktop_val
                 );
                 fs::write(&spec, updated).map_err(|e| e.to_string())?;
                 return Ok(());
@@ -706,6 +790,274 @@ fn run(a: &[String]) -> Result<()> {
                 }
                 fs::remove_file(spec)
                     .map_err(|e| format!("Machine removed, but profile cleanup failed: {e}"))?;
+                return Ok(());
+            }
+            "desktop-setup" if (2..=4).contains(&a.len()) => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the machine before launching the Linux desktop.".into());
+                }
+                let default_de = fs::read_to_string(&spec)
+                    .ok()
+                    .and_then(|s| s.trim().split('\t').nth(12).map(String::from))
+                    .filter(|d| DESKTOPS.contains(&d.as_str()))
+                    .unwrap_or_else(|| "xfce".into());
+                let desktop_env = match a.get(2) {
+                    Some(d) => parse_desktop(d)?,
+                    None => parse_desktop(&default_de)?,
+                };
+                let gui_user = match a.get(3) {
+                    Some(u) if !u.is_empty() => {
+                        if !valid_linux_user(u) {
+                            return Err("Invalid Linux username. Use 1–32 lowercase letters, digits, underscores or hyphens.".into());
+                        }
+                        u.as_str()
+                    }
+                    _ => "",
+                };
+                let gui_pass = env::var("MACSL_GUI_PASS").unwrap_or_default();
+                let header = format!(
+                    "GUI_DE={}\nGUI_USER={}\nGUI_PASS={}\n",
+                    sh_quote(desktop_env),
+                    sh_quote(gui_user),
+                    sh_quote(&gui_pass)
+                );
+                let setup_script = r#"set -e
+# 1. Optional Linux account & password (keeps desktop screen visible with auto-start)
+TARGET_USER="$(id -un)"
+if [ -n "$GUI_USER" ]; then
+  if ! id "$GUI_USER" >/dev/null 2>&1; then
+    sudo useradd -m -s /bin/bash "$GUI_USER"
+    if getent group sudo >/dev/null 2>&1; then
+      sudo usermod -aG sudo "$GUI_USER"
+    elif getent group wheel >/dev/null 2>&1; then
+      sudo usermod -aG wheel "$GUI_USER"
+    fi
+  fi
+  TARGET_USER="$GUI_USER"
+fi
+if [ -n "$GUI_PASS" ]; then
+  printf '%s:%s\n' "$TARGET_USER" "$GUI_PASS" | sudo chpasswd
+fi
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+[ -n "$TARGET_HOME" ] || TARGET_HOME="$HOME"
+
+# 2. Install selected desktop environment + Xvnc + noVNC only if missing
+case "$GUI_DE" in
+  gnome) DE_CHECK="gnome-session" ;;
+  kde)   DE_CHECK="startplasma-x11" ;;
+  *)     DE_CHECK="startxfce4" ;;
+esac
+
+if ! command -v "$DE_CHECK" >/dev/null 2>&1 || ! command -v Xvnc >/dev/null 2>&1 || ! command -v websockify >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    case "$GUI_DE" in
+      gnome)
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ubuntu-desktop-minimal gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify \
+          || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y gnome-core gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        ;;
+      kde)
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kde-plasma-desktop konsole dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        ;;
+      *)
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        ;;
+    esac
+  elif command -v dnf >/dev/null 2>&1; then
+    case "$GUI_DE" in
+      gnome) sudo dnf install -y @gnome-desktop tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
+      kde)   sudo dnf install -y @kde-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
+      *)     sudo dnf install -y @xfce-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils || sudo dnf install -y xfce4-session xfce4-terminal tigervnc-server novnc python3-websockify ;;
+    esac
+  elif command -v pacman >/dev/null 2>&1; then
+    case "$GUI_DE" in
+      gnome) sudo pacman -Sy --noconfirm gnome gnome-terminal tigervnc novnc python-websockify xorg-xset ;;
+      kde)   sudo pacman -Sy --noconfirm plasma-desktop konsole tigervnc novnc python-websockify xorg-xset ;;
+      *)     sudo pacman -Sy --noconfirm xfce4 xfce4-terminal tigervnc novnc python-websockify xorg-xset ;;
+    esac
+  elif command -v zypper >/dev/null 2>&1; then
+    case "$GUI_DE" in
+      gnome) sudo zypper -n install -t pattern gnome && sudo zypper -n install tigervnc novnc python3-websockify ;;
+      kde)   sudo zypper -n install -t pattern kde_plasma && sudo zypper -n install tigervnc novnc python3-websockify ;;
+      *)     sudo zypper -n install -t pattern xfce && sudo zypper -n install tigervnc novnc python3-websockify ;;
+    esac
+  elif command -v apk >/dev/null 2>&1; then
+    sudo apk add xfce4 xfce4-terminal dbus-x11 tigervnc novnc py3-websockify xset
+  else
+    echo "Unsupported package manager for automatic desktop setup." >&2; exit 1
+  fi
+fi
+
+NOVNC_DIR=""
+for d in /usr/share/novnc /usr/share/webapps/novnc /usr/share/noVNC; do
+  if [ -d "$d" ]; then NOVNC_DIR="$d"; break; fi
+done
+if [ -z "$NOVNC_DIR" ]; then
+  echo "noVNC web directory not found." >&2; exit 1
+fi
+
+XVNC_BIN="$(command -v Xvnc)"
+WS_BIN="$(command -v websockify)"
+
+# 3. Write session launcher (disables idle blanking so the screen stays visible)
+if [ "$GUI_DE" = "gnome" ]; then
+  sudo mkdir -p "$TARGET_HOME/.config"
+  printf 'yes\n' | sudo tee "$TARGET_HOME/.config/gnome-initial-setup-done" >/dev/null
+  sudo chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config" >/dev/null 2>&1 || true
+fi
+
+SESSION_CMD="exec dbus-launch --exit-with-session startxfce4"
+case "$GUI_DE" in
+  gnome)
+    if [ -f /usr/share/gnome-session/sessions/ubuntu.session ]; then
+      SESSION_CMD="export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb XDG_CURRENT_DESKTOP=ubuntu:GNOME GNOME_SHELL_SESSION_MODE=ubuntu; [ -e /dev/dri/renderD128 ] || export LIBGL_ALWAYS_SOFTWARE=1; if command -v gsettings >/dev/null 2>&1; then gsettings set org.gnome.desktop.session idle-delay 0 >/dev/null 2>&1 || true; gsettings set org.gnome.desktop.screensaver lock-enabled false >/dev/null 2>&1 || true; gsettings set org.gnome.desktop.interface enable-animations false >/dev/null 2>&1 || true; fi; exec dbus-launch --exit-with-session gnome-session --session=ubuntu"
+    else
+      SESSION_CMD="export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb XDG_CURRENT_DESKTOP=GNOME; [ -e /dev/dri/renderD128 ] || export LIBGL_ALWAYS_SOFTWARE=1; if command -v gsettings >/dev/null 2>&1; then gsettings set org.gnome.desktop.session idle-delay 0 >/dev/null 2>&1 || true; gsettings set org.gnome.desktop.screensaver lock-enabled false >/dev/null 2>&1 || true; gsettings set org.gnome.desktop.interface enable-animations false >/dev/null 2>&1 || true; fi; exec dbus-launch --exit-with-session gnome-session"
+    fi
+    ;;
+  kde)
+    SESSION_CMD="export XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb; exec dbus-launch --exit-with-session startplasma-x11"
+    ;;
+esac
+
+sudo tee /usr/local/bin/macsl-session.sh >/dev/null <<EOF
+#!/bin/sh
+unset SESSION_MANAGER
+unset DBUS_SESSION_BUS_ADDRESS
+export DISPLAY=:1
+command -v xset >/dev/null 2>&1 && xset s off -dpms >/dev/null 2>&1 || true
+$SESSION_CMD
+EOF
+sudo chmod 0755 /usr/local/bin/macsl-session.sh
+
+# 4. Run as auto-healing systemd services (Restart=always) with 60fps Xvnc
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if [ -f /tmp/macsl-xvnc.pid ]; then kill "$(cat /tmp/macsl-xvnc.pid)" >/dev/null 2>&1 || true; rm -f /tmp/macsl-xvnc.pid; fi
+  if [ -f /tmp/macsl-novnc.pid ]; then kill "$(cat /tmp/macsl-novnc.pid)" >/dev/null 2>&1 || true; rm -f /tmp/macsl-novnc.pid; fi
+  sudo pkill -x Xvnc >/dev/null 2>&1 || true
+  sudo rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+
+  sudo tee /etc/systemd/system/macsl-xvnc.service >/dev/null <<EOF
+[Unit]
+Description=MAC-SL Xvnc Display Server
+After=network.target
+
+[Service]
+Type=simple
+User=$TARGET_USER
+Environment=HOME=$TARGET_HOME
+Environment=USER=$TARGET_USER
+WorkingDirectory=$TARGET_HOME
+ExecStartPre=-/bin/rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+ExecStart=$XVNC_BIN :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes None -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  sudo tee /etc/systemd/system/macsl-desktop.service >/dev/null <<EOF
+[Unit]
+Description=MAC-SL Linux Desktop Session
+After=macsl-xvnc.service
+Requires=macsl-xvnc.service
+
+[Service]
+Type=simple
+User=$TARGET_USER
+Environment=HOME=$TARGET_HOME
+Environment=USER=$TARGET_USER
+Environment=DISPLAY=:1
+WorkingDirectory=$TARGET_HOME
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/local/bin/macsl-session.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  sudo tee /etc/systemd/system/macsl-novnc.service >/dev/null <<EOF
+[Unit]
+Description=MAC-SL WebSocket Display Bridge
+After=macsl-xvnc.service
+Requires=macsl-xvnc.service
+
+[Service]
+Type=simple
+ExecStart=$WS_BIN --web=$NOVNC_DIR 0.0.0.0:6080 127.0.0.1:5901
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  sudo systemctl daemon-reload
+  sudo systemctl enable macsl-xvnc macsl-desktop macsl-novnc >/dev/null 2>&1 || true
+  sudo systemctl restart macsl-xvnc macsl-novnc macsl-desktop
+else
+  if [ -f /tmp/macsl-xvnc.pid ]; then kill "$(cat /tmp/macsl-xvnc.pid)" >/dev/null 2>&1 || true; rm -f /tmp/macsl-xvnc.pid; fi
+  if [ -f /tmp/macsl-novnc.pid ]; then kill "$(cat /tmp/macsl-novnc.pid)" >/dev/null 2>&1 || true; rm -f /tmp/macsl-novnc.pid; fi
+  pkill -x Xvnc >/dev/null 2>&1 || true
+  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+  nohup "$XVNC_BIN" :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes None -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1 </dev/null >/tmp/macsl-xvnc.log 2>&1 &
+  XVNC_PID=$!
+  echo "$XVNC_PID" > /tmp/macsl-xvnc.pid
+  sleep 1
+  if ! kill -0 "$XVNC_PID" >/dev/null 2>&1; then
+    echo "Xvnc failed to start:" >&2
+    cat /tmp/macsl-xvnc.log >&2 || true
+    exit 1
+  fi
+  DISPLAY=:1 nohup /usr/local/bin/macsl-session.sh </dev/null >/tmp/macsl-xfce.log 2>&1 &
+  nohup "$WS_BIN" --web="$NOVNC_DIR" 0.0.0.0:6080 127.0.0.1:5901 </dev/null >/tmp/macsl-novnc.log 2>&1 &
+  NOVNC_PID=$!
+  echo "$NOVNC_PID" > /tmp/macsl-novnc.pid
+fi
+
+# 5. Wait up to 5 seconds for TCP port 6080 to accept connections
+READY=0
+if command -v python3 >/dev/null 2>&1; then
+  for _ in $(seq 1 20); do
+    if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 6080), 0.25); s.close()" >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    sleep 0.25
+  done
+else
+  sleep 2
+  READY=1
+fi
+if [ "$READY" != "1" ]; then
+  echo "Display bridge failed to listen on port 6080." >&2
+  exit 1
+fi
+echo DESKTOP_READY
+"#;
+                let mut child = cmd
+                    .args(["shell", name, "--", "sh", "-s"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Desktop setup failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(setup_script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("Desktop setup failed: {e}"))?;
+                if !status.success() {
+                    return Err("Desktop setup failed inside the Linux guest.".into());
+                }
                 return Ok(());
             }
             "stats" if a.len() == 2 => {
@@ -954,5 +1306,81 @@ mod tests {
     fn catalog_output_matches_distros() {
         let expected = format!("{}\n", DISTROS.join("\n"));
         assert_eq!(CATALOG_OUTPUT, expected.as_bytes());
+    }
+    #[test]
+    fn gui_mode_adds_static_port_forward_without_video_window() {
+        let a = [
+            "desktop-vm",
+            "ubuntu-24.04",
+            "4",
+            "4",
+            "48",
+            "0",
+            "0",
+            "none",
+            "default",
+            "0",
+            "auto",
+            "1",
+        ]
+        .map(String::from);
+        let (args, extra) = config(&a, "/Users/demo").unwrap();
+        assert_eq!(extra.gui, "1");
+        let port = gui_port_for("desktop-vm");
+        assert!((6080..6180).contains(&port));
+        assert!(!args.contains(&"--video=true".to_string()));
+        assert!(args.contains(&format!("--port-forward={port}:6080,static=true")));
+
+        // Invalid GUI flag is rejected
+        let mut bad = a.clone();
+        bad[11] = "2".into();
+        assert!(config(&bad, "/Users/demo").is_err());
+    }
+    #[test]
+    fn desktop_env_and_linux_user_validation() {
+        for de in ["xfce", "gnome", "kde"] {
+            let a = [
+                "desk-vm",
+                "ubuntu-24.04",
+                "4",
+                "6",
+                "48",
+                "0",
+                "0",
+                "none",
+                "default",
+                "0",
+                "auto",
+                "1",
+                de,
+            ]
+            .map(String::from);
+            let (_, extra) = config(&a, "/Users/demo").unwrap();
+            assert_eq!(extra.desktop, de);
+        }
+        let bad_de = [
+            "desk-vm",
+            "ubuntu-24.04",
+            "4",
+            "6",
+            "48",
+            "0",
+            "0",
+            "none",
+            "default",
+            "0",
+            "auto",
+            "1",
+            "invalid",
+        ]
+        .map(String::from);
+        assert!(config(&bad_de, "/Users/demo").is_err());
+
+        for ok in ["dev", "alice_1", "_svc", "user-2"] {
+            assert!(valid_linux_user(ok), "expected valid: {ok}");
+        }
+        for bad in ["", "1abc", "Bad", "a;id", "a b", "../x"] {
+            assert!(!valid_linux_user(bad), "expected invalid: {bad}");
+        }
     }
 }

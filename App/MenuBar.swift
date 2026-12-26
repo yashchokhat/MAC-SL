@@ -23,8 +23,19 @@ struct MenuBarPanel: View {
     }
   }
 
-  func openMachineTerminal(_ vm: Machine) {
+  var sortedMachines: [Machine] {
+    store.machines.sorted {
+      if $0.running != $1.running { return $0.running && !$1.running }
+      return $0.id.localizedStandardCompare($1.id) == .orderedAscending
+    }
+  }
+  func openMachineTerminal(_ vm: Machine, preferDesktop: Bool? = nil) {
     store.showTour = false
+    if let preferDesktop {
+      store.viewMode[vm.id] = preferDesktop
+    } else if vm.gui {
+      store.viewMode[vm.id] = true
+    }
     if vm.running {
       if let existing = store.tabs.first(where: { $0.machine == vm.id && $0.remote == nil }) {
         store.focus(existing)
@@ -182,7 +193,7 @@ struct MenuBarPanel: View {
         } else {
           ScrollView {
             VStack(spacing: 7) {
-              ForEach(store.machines) { vm in
+              ForEach(sortedMachines) { vm in
                 HStack(spacing: 10) {
                   Button {
                     openMachineTerminal(vm)
@@ -198,6 +209,11 @@ struct MenuBarPanel: View {
                             .fill(vm.running ? Color.neon : Color.white.opacity(0.3))
                             .frame(width: 6, height: 6)
                             .shadow(color: vm.running ? Color.neon : .clear, radius: 4)
+                          if vm.gui {
+                            Image(systemName: "macwindow")
+                              .font(.system(size: 9.5, weight: .semibold))
+                              .foregroundStyle(Color.neon.opacity(0.85))
+                          }
                         }
                         if let st = stats[vm.id], vm.running {
                           Text(
@@ -214,14 +230,29 @@ struct MenuBarPanel: View {
                         }
                       }
                       Spacer(minLength: 4)
-                      Image(systemName: vm.running ? "apple.terminal.fill" : "arrow.right.circle")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(vm.running ? Color.neon : Color.muted)
+                      Image(
+                        systemName: vm.running
+                          ? (vm.gui ? "macwindow" : "apple.terminal.fill") : "arrow.right.circle"
+                      )
+                      .font(.system(size: 14, weight: .medium))
+                      .foregroundStyle(vm.running ? Color.neon : Color.muted)
                     }
                     .contentShape(Rectangle())
                   }
 
                   if vm.running {
+                    if vm.gui {
+                      Button {
+                        openMachineTerminal(vm, preferDesktop: false)
+                      } label: {
+                        Image(systemName: "apple.terminal.fill")
+                          .font(.system(size: 10))
+                          .foregroundStyle(Color.neon)
+                          .frame(width: 26, height: 26)
+                          .glass(8, 0.06)
+                      }
+                      .help("Open terminal in \(vm.id)")
+                    }
                     Button {
                       store.stop(vm.id)
                     } label: {
@@ -309,11 +340,18 @@ struct MenuBarPanel: View {
     .preferredColorScheme(.dark)
     .tint(Color.neon)
     .buttonStyle(.plain)
+    .onAppear {
+      Task {
+        if store.busy == nil && !store.refreshing { await store.refresh() }
+        await refreshStats()
+      }
+    }
     .task {
-      await store.refresh()
+      if store.busy == nil && !store.refreshing { await store.refresh() }
       await refreshStats()
       while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        if store.busy == nil && !store.refreshing { await store.refresh() }
         await refreshStats()
       }
     }

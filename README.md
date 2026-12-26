@@ -97,6 +97,14 @@ Inspect running state, live kernel RSS RAM, thread count, and active virtualizat
   <img src="docs/assets/app-overview-customization.svg" alt="MAC-SL Machine Overview, Resource Editor &amp; Live Telemetry" width="100%" />
 </p>
 
+### GUI + CLI Linux Desktop Workspace (XFCE4, Ubuntu / GNOME & KDE Plasma)
+
+Choose **GUI + CLI** when creating a VM to run a full Linux desktop right inside MAC-SL with **zero VNC chrome**, auto-healing 60 FPS `systemd` display services, **Detach Mode** (dedicated full-resolution window), toggleable **Full Screen**, scaling toggle, one-click desktop screenshots, and guest key combos (`Ctrl+Alt+T`, `Super`, `Ctrl+Alt+Del`). Optional username and password fields keep your desktop screen visible while enabling `sudo` and lock-screen authentication.
+
+<p align="center">
+  <img src="docs/assets/app-gui-desktop.svg" alt="MAC-SL GUI + CLI Linux Desktop Workspace with Detach Mode &amp; Full Screen" width="100%" />
+</p>
+
 ### Multi-Tab 60 FPS Terminal & Hardened SSH Workspace
 
 Work across parallel local Linux PTY sessions and remote hardened OpenSSH servers side by side in a single dark-mode window with a live ARM64 status bar.

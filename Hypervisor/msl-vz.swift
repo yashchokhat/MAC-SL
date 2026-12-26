@@ -14,6 +14,7 @@ struct NativeConfig: Decodable {
   let diskGiB: Int
   let rosetta: Bool
   let nested: Bool
+  let gui: Bool?
 }
 
 final class ConsoleBridge {
@@ -179,6 +180,20 @@ func buildVMConfig(dir: URL, cfg: NativeConfig, bridge: ConsoleBridge) throws
     fileHandleForReading: bridge.hostToGuest.fileHandleForReading,
     fileHandleForWriting: bridge.guestToHost.fileHandleForWriting)
   vm.serialPorts = [serial]
+
+  // Optional native Apple Virtualization GUI display, keyboard, pointer & audio
+  if cfg.gui == true {
+    let gfx = VZVirtioGraphicsDeviceConfiguration()
+    gfx.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: 1920, heightInPixels: 1200)]
+    vm.graphicsDevices = [gfx]
+    vm.keyboards = [VZUSBKeyboardConfiguration()]
+    vm.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+    let audio = VZVirtioSoundDeviceConfiguration()
+    let output = VZVirtioSoundDeviceOutputStreamConfiguration()
+    output.sink = VZHostAudioOutputStreamSink()
+    audio.streams = [output]
+    vm.audioDevices = [audio]
+  }
 
   // Optional Rosetta x86_64 binary translation share
   if cfg.rosetta, VZLinuxRosettaDirectoryShare.availability == .installed {

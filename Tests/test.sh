@@ -12,7 +12,8 @@ cp Engine/target/release/msl "$dir/"
 cat > "$dir/limactl" <<'SCRIPT'
 #!/bin/bash
 case "$1" in
-create) mkdir -p "$LIMA_HOME/demo";touch "$LIMA_HOME/demo/lima.yaml";;
+create) name=demo; for arg in "$@"; do case "$arg" in --name=*) name="${arg#--name=}";; esac; done
+mkdir -p "$LIMA_HOME/$name"; touch "$LIMA_HOME/$name/lima.yaml";;
 edit) test "$2" = -y && test "$3" = demo && test -e "$LIMA_HOME/demo/stopped" || exit 13;;
 clone) test "$2" = -y && test "$3" = demo && test -n "$4" && test -e "$LIMA_HOME/demo/stopped" || exit 14
 mkdir -p "$LIMA_HOME/$4"; touch "$LIMA_HOME/$4/lima.yaml" "$LIMA_HOME/$4/stopped";;
@@ -37,6 +38,10 @@ esac
 SCRIPT
 chmod +x "$dir/limactl"
 HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24
+HOME="$temp" "$dir/msl" create gui-demo ubuntu-24.04 4 4 48 0 0 none default 0 auto 1
+grep -Eq $'\t1\t60[0-9]{2}(\txfce|\tgnome|\tkde)?$|\t1\t61[0-7][0-9](\txfce|\tgnome|\tkde)?$' "$temp/.mac-sl/gui-demo.spec"
+HOME="$temp" "$dir/msl" list | grep -Eq $'^gui-demo\tRunning\t.*\t1\t6[01][0-9]{2}(\txfce|\tgnome|\tkde)?$'
+rm -rf "$temp/.mac-sl/gui-demo.spec" "$temp/.mac-sl/vms/gui-demo"
 if HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24; then exit 1; fi
 expect_failure() { if HOME="$temp" "$dir/msl" "$@"; then echo "Unexpected success" >&2; exit 1; fi; }
 expect_failure delete demo --confirm demo
@@ -83,7 +88,7 @@ test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
 test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "33"
 test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
 wait "$dpid"
-swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH}.swift Tests/Smoke.swift -o "$temp/test"
+swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
 # Keep SSH tests local, including on Macs with custom SSH profiles.
 mv "$dir/msl" "$dir/msl-real"
 cat > "$dir/msl" <<'WRAPPER'
