@@ -7,26 +7,240 @@ struct ToolLogo: View {
 
   private var accent: Color { Color(hex: tool.accentHex) }
 
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        .fill(
-          LinearGradient(
-            colors: [accent.opacity(0.24), accent.opacity(0.10)],
-            startPoint: .topLeading, endPoint: .bottomTrailing))
-      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        .stroke(accent.opacity(0.45), lineWidth: 0.9)
-      if tool.icon.hasPrefix("txt:") {
-        Text(String(tool.icon.dropFirst(4)))
-          .font(.system(size: size * 0.34, weight: .heavy, design: .rounded))
+  @ViewBuilder private var brandMark: some View {
+    switch tool.id {
+    case "nmap", "masscan", "rustscan", "naabu", "zmap":
+      // Radar eye motif
+      ZStack {
+        Path { p in
+          p.move(to: CGPoint(x: size * 0.16, y: size * 0.5))
+          p.addQuadCurve(
+            to: CGPoint(x: size * 0.84, y: size * 0.5),
+            control: CGPoint(x: size * 0.5, y: size * 0.18))
+          p.addQuadCurve(
+            to: CGPoint(x: size * 0.16, y: size * 0.5),
+            control: CGPoint(x: size * 0.5, y: size * 0.82))
+        }
+        .stroke(accent, style: StrokeStyle(lineWidth: size * 0.068, lineJoin: .round))
+        Circle().fill(accent).frame(width: size * 0.22, height: size * 0.22)
+        Circle().fill(.white.opacity(0.85)).frame(width: size * 0.08, height: size * 0.08)
+          .offset(x: -size * 0.03, y: -size * 0.03)
+      }
+    case "tshark", "tcpdump", "zeek", "suricata":
+      // Shark fin wave
+      Path { p in
+        p.move(to: CGPoint(x: size * 0.18, y: size * 0.72))
+        p.addQuadCurve(
+          to: CGPoint(x: size * 0.62, y: size * 0.22),
+          control: CGPoint(x: size * 0.30, y: size * 0.30))
+        p.addQuadCurve(
+          to: CGPoint(x: size * 0.56, y: size * 0.66),
+          control: CGPoint(x: size * 0.52, y: size * 0.44))
+        p.addLine(to: CGPoint(x: size * 0.82, y: size * 0.66))
+      }
+      .stroke(accent, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round))
+    case "docker", "docker-compose", "buildkit", "lazydocker", "dive", "ctop", "podman":
+      // Stacked container cubes
+      VStack(spacing: size * 0.05) {
+        HStack(spacing: size * 0.05) {
+          RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: size * 0.18, height: size * 0.15)
+          RoundedRectangle(cornerRadius: 2).fill(accent.opacity(0.75)).frame(width: size * 0.18, height: size * 0.15)
+        }
+        HStack(spacing: size * 0.04) {
+          RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: size * 0.16, height: size * 0.15)
+          RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: size * 0.16, height: size * 0.15)
+          RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: size * 0.16, height: size * 0.15)
+        }
+        RoundedRectangle(cornerRadius: size * 0.08).fill(accent.opacity(0.92))
+          .frame(width: size * 0.62, height: size * 0.14)
+      }
+    case "kubectl", "helm", "k9s", "kubectx", "kube-bench", "kube-linter", "kubescape", "kube-hunter", "minikube", "kind", "k3d":
+      // 7-spoke Kubernetes wheel
+      ZStack {
+        Circle().stroke(accent, lineWidth: size * 0.065).frame(width: size * 0.48, height: size * 0.48)
+        ForEach(0..<7, id: \.self) { i in
+          Capsule().fill(accent)
+            .frame(width: size * 0.06, height: size * 0.64)
+            .rotationEffect(.degrees(Double(i) * (360.0 / 7.0)))
+        }
+        Circle().fill(Color(hex: 0x0D1420)).frame(width: size * 0.20, height: size * 0.20)
+        Circle().stroke(accent, lineWidth: size * 0.05).frame(width: size * 0.20, height: size * 0.20)
+      }
+    case "terraform", "tofu", "terragrunt", "terrascan", "tfsec", "packer":
+      // HashiCorp / IaC diamond blocks
+      Path { p in
+        p.move(to: CGPoint(x: size * 0.26, y: size * 0.22))
+        p.addLine(to: CGPoint(x: size * 0.48, y: size * 0.34))
+        p.addLine(to: CGPoint(x: size * 0.48, y: size * 0.56))
+        p.addLine(to: CGPoint(x: size * 0.26, y: size * 0.44))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: size * 0.52, y: size * 0.36))
+        p.addLine(to: CGPoint(x: size * 0.74, y: size * 0.24))
+        p.addLine(to: CGPoint(x: size * 0.74, y: size * 0.46))
+        p.addLine(to: CGPoint(x: size * 0.52, y: size * 0.58))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: size * 0.52, y: size * 0.61))
+        p.addLine(to: CGPoint(x: size * 0.74, y: size * 0.49))
+        p.addLine(to: CGPoint(x: size * 0.74, y: size * 0.71))
+        p.addLine(to: CGPoint(x: size * 0.52, y: size * 0.83))
+        p.closeSubpath()
+      }
+      .fill(accent)
+    case "vault", "boundary", "consul", "nomad":
+      // Vault V-triangle
+      ZStack {
+        Path { p in
+          p.move(to: CGPoint(x: size * 0.20, y: size * 0.24))
+          p.addLine(to: CGPoint(x: size * 0.80, y: size * 0.24))
+          p.addLine(to: CGPoint(x: size * 0.50, y: size * 0.80))
+          p.closeSubpath()
+        }
+        .fill(accent)
+        Circle().fill(Color(hex: 0x0D1420)).frame(width: size * 0.14, height: size * 0.14)
+          .offset(y: -size * 0.06)
+      }
+    case "metasploit", "owasp-zap", "dependency-check", "trivy", "grype", "falco", "nuclei", "semgrep":
+      // Crisp security shield monogram
+      ZStack {
+        Image(systemName: "shield.fill")
+          .font(.system(size: size * 0.62, weight: .semibold))
+          .foregroundStyle(accent.opacity(0.92))
+        Text(String(tool.name.prefix(1)).uppercased())
+          .font(.system(size: size * 0.28, weight: .black, design: .rounded))
+          .foregroundStyle(Color(hex: 0x0A0F18))
+          .offset(y: -size * 0.015)
+      }
+    case "ansible":
+      // Circle-A
+      ZStack {
+        Circle().stroke(accent, lineWidth: size * 0.07).frame(width: size * 0.60, height: size * 0.60)
+        Text("A")
+          .font(.system(size: size * 0.36, weight: .black, design: .rounded))
           .foregroundStyle(accent)
+      }
+    case "promtool", "prometheus", "alertmanager", "loki", "grafana":
+      Image(systemName: tool.id.contains("prom") || tool.id == "alertmanager" ? "flame.fill" : "chart.xyaxis.line")
+        .font(.system(size: size * 0.46, weight: .bold))
+        .foregroundStyle(accent)
+    case "nginx":
+      // Official NGINX emerald hexagon N
+      ZStack {
+        Image(systemName: "hexagon.fill")
+          .font(.system(size: size * 0.68))
+          .foregroundStyle(Color(hex: 0x009639))
+        Text("N")
+          .font(.system(size: size * 0.34, weight: .black, design: .rounded))
+          .foregroundStyle(.white)
+      }
+    case "git", "lazygit":
+      // Official Git orange diamond branch
+      ZStack {
+        RoundedRectangle(cornerRadius: size * 0.14)
+          .fill(Color(hex: 0xF05032))
+          .frame(width: size * 0.48, height: size * 0.48)
+          .rotationEffect(.degrees(45))
+        Circle().fill(.white).frame(width: size * 0.11, height: size * 0.11).offset(x: 0, y: -size * 0.10)
+        Circle().fill(.white).frame(width: size * 0.11, height: size * 0.11).offset(x: 0, y: size * 0.12)
+        Circle().fill(.white).frame(width: size * 0.10, height: size * 0.10).offset(x: size * 0.11, y: 0)
+      }
+    case "envoy":
+      ZStack {
+        Image(systemName: "hexagon.fill")
+          .font(.system(size: size * 0.66))
+          .foregroundStyle(Color(hex: 0xAC6199))
+        Text("E")
+          .font(.system(size: size * 0.32, weight: .black, design: .rounded))
+          .foregroundStyle(.white)
+      }
+    case "caddy":
+      Image(systemName: "lock.shield.fill")
+        .font(.system(size: size * 0.56))
+        .foregroundStyle(Color(hex: 0x1F88C0))
+    case "wireguard":
+      Image(systemName: "shield.lefthalf.filled")
+        .font(.system(size: size * 0.56))
+        .foregroundStyle(Color(hex: 0x88171A))
+    case "burp", "burpsuite":
+      Text("B")
+        .font(.system(size: size * 0.52, weight: .black, design: .rounded))
+        .foregroundStyle(Color(hex: 0xFF6633))
+    case "gh", "gh-dork":
+      Image(systemName: "chevron.left.forwardslash.chevron.right")
+        .font(.system(size: size * 0.44, weight: .bold))
+        .foregroundStyle(.white)
+    case "argocd", "argo":
+      Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+        .font(.system(size: size * 0.58))
+        .foregroundStyle(Color(hex: 0xEF7B4D))
+    case "istioctl":
+      Path { p in
+        p.move(to: CGPoint(x: size * 0.50, y: size * 0.18))
+        p.addLine(to: CGPoint(x: size * 0.72, y: size * 0.68))
+        p.addLine(to: CGPoint(x: size * 0.50, y: size * 0.68))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: size * 0.46, y: size * 0.28))
+        p.addLine(to: CGPoint(x: size * 0.28, y: size * 0.68))
+        p.addLine(to: CGPoint(x: size * 0.46, y: size * 0.68))
+        p.closeSubpath()
+        p.move(to: CGPoint(x: size * 0.24, y: size * 0.74))
+        p.addLine(to: CGPoint(x: size * 0.76, y: size * 0.74))
+        p.addLine(to: CGPoint(x: size * 0.70, y: size * 0.82))
+        p.addLine(to: CGPoint(x: size * 0.30, y: size * 0.82))
+        p.closeSubpath()
+      }
+      .fill(Color(hex: 0x466BB0))
+    case "traefik":
+      Image(systemName: "arrow.branch")
+        .font(.system(size: size * 0.48, weight: .bold))
+        .foregroundStyle(Color(hex: 0x24A1C1))
+    case "hydra", "john", "hashcat":
+      Image(systemName: "key.fill")
+        .font(.system(size: size * 0.46, weight: .bold))
+        .foregroundStyle(accent)
+    case "sqlmap":
+      Image(systemName: "cylinder.split.1x2.fill")
+        .font(.system(size: size * 0.48))
+        .foregroundStyle(accent)
+    case "nikto", "gobuster", "ffuf", "feroxbuster", "dirsearch":
+      Image(systemName: "globe.badge.chevron.backward")
+        .font(.system(size: size * 0.46, weight: .bold))
+        .foregroundStyle(accent)
+    case "ghidra", "radare2", "rizin", "gdb":
+      Image(systemName: "cpu.fill")
+        .font(.system(size: size * 0.46))
+        .foregroundStyle(accent)
+    default:
+      if tool.icon.hasPrefix("txt:") {
+        let label = String(tool.icon.dropFirst(4))
+        Text(label)
+          .font(.system(size: size * (label.count >= 4 ? 0.24 : label.count == 3 ? 0.29 : 0.36), weight: .black, design: .rounded))
+          .foregroundStyle(.white)
+          .shadow(color: accent.opacity(0.85), radius: 3)
       } else {
         Image(systemName: tool.icon)
           .font(.system(size: size * 0.44, weight: .semibold))
           .foregroundStyle(accent)
       }
     }
+  }
+
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        .fill(
+          LinearGradient(
+            colors: [accent.opacity(0.32), Color(hex: 0x0F141D), accent.opacity(0.14)],
+            startPoint: .topLeading, endPoint: .bottomTrailing))
+      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        .stroke(
+          LinearGradient(
+            colors: [.white.opacity(0.34), accent.opacity(0.55), accent.opacity(0.25)],
+            startPoint: .topLeading, endPoint: .bottomTrailing),
+          lineWidth: 0.95)
+      brandMark
+    }
     .frame(width: size, height: size)
+    .shadow(color: accent.opacity(0.18), radius: 4, y: 1)
     .accessibilityHidden(true)
   }
 }
@@ -901,9 +1115,130 @@ struct LabTool: Identifiable, Hashable {
       summary: "Generate locally-trusted dev certs", binary: "mkcert", aptPkg: "mkcert",
       dockerImage: "alpine/mkcert", defaultArgs: "-version", isCyberSec: true,
       accentHex: 0x22C55E, icon: "lock.fill"),
+    // Additional CyberSec CLI Tools (24)
+    LabTool(
+      id: "assetfinder", name: "Assetfinder", category: "Network & Recon",
+      summary: "Find related domains & subdomains", binary: "assetfinder", aptPkg: "assetfinder",
+      dockerImage: "secsi/assetfinder", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x38BDF8, icon: "txt:AF"),
+    LabTool(
+      id: "chaos", name: "Chaos Client", category: "Network & Recon",
+      summary: "Query ProjectDiscovery Chaos DNS", binary: "chaos", aptPkg: "chaos",
+      dockerImage: "projectdiscovery/chaos-client", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:CH"),
+    LabTool(
+      id: "cdncheck", name: "cdncheck", category: "Network & Recon",
+      summary: "Detect CDN / WAF IPs rapidly", binary: "cdncheck", aptPkg: "cdncheck",
+      dockerImage: "projectdiscovery/cdncheck", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x06B6D4, icon: "txt:CDN"),
+    LabTool(
+      id: "alterx", name: "Alterx", category: "Network & Recon",
+      summary: "Smart subdomain wordlist generator", binary: "alterx", aptPkg: "alterx",
+      dockerImage: "projectdiscovery/alterx", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x14B8A6, icon: "txt:AX"),
+    LabTool(
+      id: "notify-pd", name: "Notify", category: "Network & Recon",
+      summary: "Stream recon alerts to Slack/Discord", binary: "notify", aptPkg: "notify",
+      dockerImage: "projectdiscovery/notify", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x22C55E, icon: "bell.fill"),
+    LabTool(
+      id: "cloudlist", name: "Cloudlist", category: "Container & Cloud Sec",
+      summary: "List multi-cloud assets & IPs", binary: "cloudlist", aptPkg: "cloudlist",
+      dockerImage: "projectdiscovery/cloudlist", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x3B82F6, icon: "cloud.fill"),
+    LabTool(
+      id: "cvemap", name: "CVEmap", category: "Web & API Security",
+      summary: "Explore CVEs & EPSS scores from CLI", binary: "cvemap", aptPkg: "cvemap",
+      dockerImage: "projectdiscovery/cvemap", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:CVE"),
+    LabTool(
+      id: "kiterunner", name: "Kiterunner", category: "Web & API Security",
+      summary: "API endpoint & route discovery", binary: "kr", aptPkg: "kiterunner",
+      dockerImage: "secsi/kiterunner", defaultArgs: "help", isCyberSec: true,
+      accentHex: 0xF97316, icon: "txt:KR"),
+    LabTool(
+      id: "graphqlmap", name: "GraphQLmap", category: "Web & API Security",
+      summary: "Audit GraphQL schemas & resolvers", binary: "graphqlmap", aptPkg: "graphqlmap",
+      dockerImage: "secsi/graphqlmap", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xE10098, icon: "txt:GQL"),
+    LabTool(
+      id: "paramspider", name: "ParamSpider", category: "Web & API Security",
+      summary: "Mine URL parameters from archives", binary: "paramspider", aptPkg: "paramspider",
+      dockerImage: "secsi/paramspider", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xA855F7, icon: "txt:PS"),
+    LabTool(
+      id: "linkfinder", name: "LinkFinder", category: "Web & API Security",
+      summary: "Extract JS endpoints & routes", binary: "linkfinder", aptPkg: "linkfinder",
+      dockerImage: "secsi/linkfinder", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:LF"),
+    LabTool(
+      id: "subzy", name: "Subzy", category: "Web & API Security",
+      summary: "Check subdomain takeover risks", binary: "subzy", aptPkg: "subzy",
+      dockerImage: "secsi/subzy", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xEC4899, icon: "txt:SZ"),
+    LabTool(
+      id: "bloodhound-py", name: "BloodHound.py", category: "Exploitation & Red Team",
+      summary: "Active Directory graph ingestor", binary: "bloodhound-python", aptPkg: "bloodhound",
+      dockerImage: "secsi/bloodhound-python", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "txt:BH"),
+    LabTool(
+      id: "evil-winrm", name: "Evil-WinRM", category: "Exploitation & Red Team",
+      summary: "Windows WinRM pentesting shell", binary: "evil-winrm", aptPkg: "evil-winrm",
+      dockerImage: "oscarakaelvis/evil-winrm", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xB91C1C, icon: "txt:WRM"),
+    LabTool(
+      id: "responder", name: "Responder", category: "Exploitation & Red Team",
+      summary: "LLMNR / NBT-NS / MDNS poisoner", binary: "responder", aptPkg: "responder",
+      dockerImage: "secsi/responder", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xEA580C, icon: "txt:RSP"),
+    LabTool(
+      id: "ligolo-ng", name: "Ligolo-ng", category: "Exploitation & Red Team",
+      summary: "TUN-based pivoting & tunneling", binary: "proxy", aptPkg: "ligolo-ng",
+      dockerImage: "secsi/ligolo-ng", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:LG"),
+    LabTool(
+      id: "searchsploit", name: "SearchSploit", category: "Exploitation & Red Team",
+      summary: "Offline Exploit-DB CLI search", binary: "searchsploit", aptPkg: "exploitdb",
+      dockerImage: "secsi/searchsploit", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xE74C3C, icon: "txt:EXP"),
+    LabTool(
+      id: "slither", name: "Slither", category: "Code, Secrets & SAST",
+      summary: "Solidity smart contract analyzer", binary: "slither", aptPkg: "slither",
+      dockerImage: "trailofbits/eth-security-toolbox", defaultArgs: "slither --version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "txt:SLT"),
+    LabTool(
+      id: "mythril", name: "Mythril", category: "Code, Secrets & SAST",
+      summary: "EVM bytecode security analyzer", binary: "myth", aptPkg: "mythril",
+      dockerImage: "mythril/myth", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "txt:MYT"),
+    LabTool(
+      id: "gitleaks-ci", name: "Nosey Parker", category: "Code, Secrets & SAST",
+      summary: "High-speed secret & token scanner", binary: "noseyparker", aptPkg: "noseyparker",
+      dockerImage: "ghcr.io/praetorian-inc/noseyparker", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xF43F5E, icon: "txt:NP"),
+    LabTool(
+      id: "mobsf", name: "MobSF CLI", category: "Forensics, RE & Malware",
+      summary: "Mobile APK/IPA security scanner", binary: "mobsf", aptPkg: "mobsf",
+      dockerImage: "opensecurity/mobile-security-framework-mobsf", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "iphone"),
+    LabTool(
+      id: "gh-secret", name: "Garak", category: "Host Hardening & EDR",
+      summary: "LLM vulnerability & red-team scanner", binary: "garak", aptPkg: "garak",
+      dockerImage: "secsi/garak", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x27A9FF, icon: "sparkles"),
+    LabTool(
+      id: "pyrit", name: "Checksec", category: "Forensics, RE & Malware",
+      summary: "Verify ELF binary mitigations", binary: "checksec", aptPkg: "checksec",
+      dockerImage: "secsi/checksec", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:CHK"),
+    LabTool(
+      id: "gh-dork", name: "GH-Dork", category: "OSINT & Threat Intel",
+      summary: "GitHub OSINT code search helper", binary: "gh", aptPkg: "gh",
+      dockerImage: "secsi/gitrob", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x64748B, icon: "txt:GHD"),
   ]
 
-  // MARK: - 56 DevOps Tools (6 categories)
+  // MARK: - 80 DevOps Tools (6 categories)
   static let devops: [LabTool] = [
     // Containers & Registries (10)
     LabTool(
@@ -1196,11 +1531,133 @@ struct LabTool: Identifiable, Hashable {
       summary: "Validate Prometheus configs & rules", binary: "promtool",
       aptPkg: "prometheus", dockerImage: "prom/prometheus", defaultArgs: "--version",
       isCyberSec: false, accentHex: 0xE6522C, icon: "flame.fill"),
+    // Additional DevOps CLI Tools (24)
+    LabTool(
+      id: "tilt", name: "Tilt", category: "Kubernetes & GitOps",
+      summary: "Local K8s microservice dev loop", binary: "tilt", aptPkg: "tilt",
+      dockerImage: "tiltdev/tilt", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x20C997, icon: "txt:TLT"),
+    LabTool(
+      id: "skaffold", name: "Skaffold", category: "Kubernetes & GitOps",
+      summary: "Continuous K8s build & deploy CLI", binary: "skaffold", aptPkg: "skaffold",
+      dockerImage: "gcr.io/k8s-skaffold/skaffold", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x4285F4, icon: "txt:SKF"),
+    LabTool(
+      id: "kubebuilder", name: "Kubebuilder", category: "Kubernetes & GitOps",
+      summary: "Scaffold Kubernetes operators", binary: "kubebuilder", aptPkg: "kubebuilder",
+      dockerImage: "bitnami/kubectl", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x326CE5, icon: "txt:KB"),
+    LabTool(
+      id: "kyverno", name: "Kyverno CLI", category: "Kubernetes & GitOps",
+      summary: "Kubernetes-native policy validation", binary: "kyverno", aptPkg: "kyverno",
+      dockerImage: "ghcr.io/kyverno/kyverno-cli", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xF59E0B, icon: "txt:KYV"),
+    LabTool(
+      id: "boundary", name: "Boundary", category: "Proxies, Mesh & Edge",
+      summary: "Identity-based zero-trust access", binary: "boundary", aptPkg: "boundary",
+      dockerImage: "hashicorp/boundary", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xF24C53, icon: "txt:BN"),
+    LabTool(
+      id: "opa", name: "OPA", category: "IaC & Secrets",
+      summary: "Open Policy Agent policy-as-code CLI", binary: "opa", aptPkg: "opa",
+      dockerImage: "openpolicyagent/opa", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x7D9199, icon: "txt:OPA"),
+    LabTool(
+      id: "terragrunt", name: "Terragrunt", category: "IaC & Secrets",
+      summary: "DRY wrapper for Terraform/OpenTofu", binary: "terragrunt", aptPkg: "terragrunt",
+      dockerImage: "alpine/terragrunt", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x5C4EE5, icon: "txt:TG"),
+    LabTool(
+      id: "ansible-lint", name: "Ansible Lint", category: "IaC & Secrets",
+      summary: "Lint Ansible playbooks & roles", binary: "ansible-lint", aptPkg: "ansible-lint",
+      dockerImage: "cytopia/ansible-lint", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xEE0000, icon: "txt:AL"),
+    LabTool(
+      id: "cdktf", name: "Crossplane CLI", category: "Kubernetes & GitOps",
+      summary: "Cloud control plane on Kubernetes", binary: "crossplane", aptPkg: "crossplane",
+      dockerImage: "xpkg.upbound.io/crossplane/crossplane", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x35D0BA, icon: "txt:XP"),
+    LabTool(
+      id: "etcdctl", name: "etcdctl", category: "Kubernetes & GitOps",
+      summary: "Inspect & snapshot etcd clusters", binary: "etcdctl", aptPkg: "etcd-client",
+      dockerImage: "quay.io/coreos/etcd", defaultArgs: "etcdctl version", isCyberSec: false,
+      accentHex: 0x419EDA, icon: "txt:ETC"),
+    LabTool(
+      id: "helmfile", name: "Helmfile", category: "Kubernetes & GitOps",
+      summary: "Declarative spec for Helm charts", binary: "helmfile", aptPkg: "helmfile",
+      dockerImage: "ghcr.io/helmfile/helmfile", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x0F1689, icon: "txt:HF"),
+    LabTool(
+      id: "minio-mc", name: "MinIO Client", category: "Containers & Registries",
+      summary: "S3-compatible object storage CLI", binary: "mc", aptPkg: "minio-client",
+      dockerImage: "minio/mc", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xC72C48, icon: "txt:MC"),
+    LabTool(
+      id: "cilium-cli", name: "Cilium CLI", category: "Proxies, Mesh & Edge",
+      summary: "eBPF networking & security for K8s", binary: "cilium", aptPkg: "cilium-cli",
+      dockerImage: "quay.io/cilium/cilium-cli", defaultArgs: "version --client", isCyberSec: false,
+      accentHex: 0xF8C517, icon: "txt:CLM"),
+    LabTool(
+      id: "goreleaser", name: "GoReleaser", category: "CI/CD, Linting & Data",
+      summary: "Release Go binaries & containers", binary: "goreleaser", aptPkg: "goreleaser",
+      dockerImage: "goreleaser/goreleaser", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x00ADD8, icon: "txt:GRL"),
+    LabTool(
+      id: "tekton-cli", name: "Tekton CLI", category: "CI/CD, Linting & Data",
+      summary: "Cloud-native K8s CI/CD pipelines", binary: "tkn", aptPkg: "tekton-cli",
+      dockerImage: "gcr.io/tekton-releases/dogfooding/tkn", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xFD495C, icon: "txt:TKN"),
+    LabTool(
+      id: "dagger", name: "Dagger", category: "CI/CD, Linting & Data",
+      summary: "Programmable container CI engine", binary: "dagger", aptPkg: "dagger",
+      dockerImage: "registry.dagger.io/engine", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x10B981, icon: "txt:DG"),
+    LabTool(
+      id: "ko", name: "ko", category: "Containers & Registries",
+      summary: "Fast Go container image builder", binary: "ko", aptPkg: "ko",
+      dockerImage: "ghcr.io/ko-build/ko", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x00ADD8, icon: "txt:ko"),
+    LabTool(
+      id: "regctl", name: "regctl", category: "Containers & Registries",
+      summary: "Manage OCI registries & manifests", binary: "regctl", aptPkg: "regctl",
+      dockerImage: "regclient/regctl", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "txt:RC"),
+    LabTool(
+      id: "sops", name: "SOPS", category: "IaC & Secrets",
+      summary: "Encrypt YAML/JSON secrets in Git", binary: "sops", aptPkg: "sops",
+      dockerImage: "ghcr.io/getsops/sops", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x22C55E, icon: "lock.fill"),
+    LabTool(
+      id: "task", name: "Taskfile", category: "CI/CD, Linting & Data",
+      summary: "Fast YAML task runner alternative", binary: "task", aptPkg: "task",
+      dockerImage: "go-task/task", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "txt:TSK"),
+    LabTool(
+      id: "lazygit", name: "Lazygit", category: "CI/CD, Linting & Data",
+      summary: "Interactive terminal UI for Git", binary: "lazygit", aptPkg: "lazygit",
+      dockerImage: "alpine/git", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF05032, icon: "txt:LG"),
+    LabTool(
+      id: "loki", name: "Grafana LogCLI", category: "Observability & Load",
+      summary: "Query Grafana Loki logs from CLI", binary: "logcli", aptPkg: "logcli",
+      dockerImage: "grafana/logcli", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF46800, icon: "txt:LKI"),
+    LabTool(
+      id: "alertmanager", name: "amtool", category: "Observability & Load",
+      summary: "Manage Prometheus Alertmanager", binary: "amtool", aptPkg: "alertmanager",
+      dockerImage: "prom/alertmanager", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xE6522C, icon: "bell.badge.fill"),
+    LabTool(
+      id: "vegeta", name: "Vegeta", category: "Observability & Load",
+      summary: "Constant-rate HTTP load tester", binary: "vegeta", aptPkg: "vegeta",
+      dockerImage: "peterevans/vegeta", defaultArgs: "-version", isCyberSec: false,
+      accentHex: 0xA855F7, icon: "txt:VG"),
   ]
 }
 
 struct LabToolsView: View {
   @ObservedObject var store: Workspace
+  @ObservedObject private var l10n = L10n.shared
   let mode: LabMode
   @Binding var category: String
   @Binding var highlightedToolID: String?
@@ -1243,9 +1700,10 @@ struct LabToolsView: View {
     case "Forensics, RE & Malware": "doc.viewfinder.fill"
     case "Crypto & Identity": "lock.fill"
     case "Containers & Registries": "shippingbox.fill"
-    case "Kubernetes & Mesh": "hexagon.fill"
-    case "CI/CD & GitOps": "arrow.triangle.2.circlepath"
-    case "IaC & Config": "square.stack.3d.up.fill"
+    case "Kubernetes & GitOps", "Kubernetes & Mesh": "hexagon.fill"
+    case "CI/CD, Linting & Data", "CI/CD & GitOps": "arrow.triangle.2.circlepath"
+    case "IaC & Secrets", "IaC & Config": "square.stack.3d.up.fill"
+    case "Proxies, Mesh & Edge": "point.3.connected.trianglepath.dotted"
     case "Linux & Sysadmin": "apple.terminal.fill"
     case "Observability & Load": "waveform.path.ecg"
     default: "wrench.and.screwdriver.fill"
@@ -1254,15 +1712,15 @@ struct LabToolsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      // Enable / Prepare Built-in Sandbox Environment Card
+      // Enable / Download Built-in Sandbox Environment Card (Disabled by default until downloaded)
       if store.labToolsSettingUp {
         HStack(spacing: 14) {
           LoadingSpinner()
           VStack(alignment: .leading, spacing: 3) {
-            Text(store.labToolsStatus ?? "Preparing isolated tool environment…")
+            Text(store.labToolsStatus ?? l10n.t("sandbox_preparing"))
               .font(.system(size: 13.5, weight: .semibold))
               .foregroundStyle(.white)
-            Text("This runs once and stays ready for all CyberSec and DevOps tools.")
+            Text(l10n.t("sandbox_once_hint"))
               .font(.caption)
               .foregroundStyle(Color.muted)
           }
@@ -1272,20 +1730,18 @@ struct LabToolsView: View {
         .glass(12, 0.055)
       } else if !store.labToolsReady {
         HStack(spacing: 14) {
-          Image(systemName: store.labToolsInstalled ? "cube.box.fill" : "shield.lefthalf.filled")
+          Image(systemName: store.labToolsInstalled ? "cube.box.fill" : "arrow.down.circle.fill")
             .font(.system(size: 20, weight: .semibold))
             .foregroundStyle(Color.neon)
             .frame(width: 40, height: 40)
             .background(Color.neon.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
           VStack(alignment: .leading, spacing: 3) {
-            Text(store.labToolsInstalled ? "Tool Environment Stopped" : "Enable Lab Tools")
+            Text(store.labToolsInstalled ? l10n.t("sandbox_stopped") : l10n.t("sandbox_download_title"))
               .font(.system(size: 14, weight: .semibold))
               .foregroundStyle(.white)
-            Text(
-              "Pre-install the built-in ARM64 sandbox once so any tool pulls and launches in its own terminal tab."
-            )
-            .font(.caption)
-            .foregroundStyle(Color.muted)
+            Text(l10n.t("sandbox_download_desc"))
+              .font(.caption)
+              .foregroundStyle(Color.muted)
             if let err = store.labToolsError {
               Text(err)
                 .font(.caption)
@@ -1298,8 +1754,8 @@ struct LabToolsView: View {
             store.enableLabTools()
           } label: {
             Label(
-              store.labToolsInstalled ? "Start Environment" : "Enable Lab Tools",
-              systemImage: "play.fill")
+              store.labToolsInstalled ? l10n.t("sandbox_start_btn") : l10n.t("sandbox_download_btn"),
+              systemImage: store.labToolsInstalled ? "play.fill" : "arrow.down.circle.fill")
           }
           .buttonStyle(MainButton())
         }
@@ -1313,7 +1769,7 @@ struct LabToolsView: View {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 12.5))
             .foregroundStyle(Color.muted)
-          TextField("Search \(allTools.count) tools…", text: $search)
+          TextField(l10n.t("search_tools"), text: $search)
             .textFieldStyle(.plain)
             .font(.system(size: 13))
           if !search.isEmpty {
@@ -1407,11 +1863,12 @@ struct LabToolsView: View {
                     ) {
                       ForEach(section.items) { tool in
                         Button {
+                          guard store.labToolsReady else { return }
                           highlightedToolID = tool.id
                           store.launchTool(tool)
                         } label: {
                           HStack(spacing: 11) {
-                            ToolLogo(tool: tool, size: 34)
+                            ToolLogo(tool: tool, size: 36)
                             VStack(alignment: .leading, spacing: 2) {
                               Text(tool.name)
                                 .font(.system(size: 13, weight: .semibold))
@@ -1423,8 +1880,8 @@ struct LabToolsView: View {
                                 .lineLimit(1)
                             }
                             Spacer(minLength: 4)
-                            Image(systemName: "apple.terminal")
-                              .font(.system(size: 12.5, weight: .medium))
+                            Image(systemName: store.labToolsReady ? "apple.terminal" : "lock.fill")
+                              .font(.system(size: 12, weight: .medium))
                               .foregroundStyle(
                                 highlightedToolID == tool.id ? Color.neon : Color.muted)
                           }
@@ -1433,8 +1890,10 @@ struct LabToolsView: View {
                           .frame(maxWidth: .infinity, alignment: .leading)
                           .modifier(Highlight(active: highlightedToolID == tool.id))
                         }
+                        .disabled(!store.labToolsReady)
+                        .opacity(store.labToolsReady ? 1 : 0.56)
                         .id(tool.id)
-                        .help("Open interactive \(tool.name) session")
+                        .help(store.labToolsReady ? "Open interactive \(tool.name) session" : "Download the sandbox above to enable tools")
                       }
                     }
                   }

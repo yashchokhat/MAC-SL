@@ -55,14 +55,6 @@ struct SSHPage: View {
   private var target: SSHDestination? { SSHDestination(address, user: combined ? "" : user, port: port) }
   private var openRemoteTabs: [Session] { store.tabs.filter { $0.remote != nil } }
 
-  private static let securityFlags: [(flag: String, detail: String)] = [
-    ("StrictHostKeyChecking=ask", "Verify host fingerprint before trusting"),
-    ("ForwardAgent=no", "Keep local SSH agent keys private"),
-    ("ClearAllForwardings=yes", "Disable unexpected port tunnels"),
-    ("PermitLocalCommand=no", "Prevent remote-triggered Mac commands"),
-    ("ConnectTimeout=15", "Fail cleanly on unreachable hosts"),
-  ]
-
   private func saveRecent(_ dest: SSHDestination) {
     var updated = recents.filter { $0 != dest.label }
     updated.insert(dest.label, at: 0)
@@ -101,14 +93,14 @@ struct SSHPage: View {
           HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 5) {
               Text(l10n.t("connect_ssh")).font(.system(size: 28, weight: .bold))
-              Text("Open a hardened remote OpenSSH shell directly inside MAC-SL tabs.")
+              Text(l10n.t("ssh_subtitle"))
                 .font(.system(size: 13.5))
                 .foregroundStyle(Color.muted)
             }
             Spacer()
             HStack(spacing: 6) {
-              Image(systemName: "lock.shield.fill").foregroundStyle(Color.neon)
-              Text("OpenSSH · Hardened")
+              Image(systemName: "server.rack").foregroundStyle(Color.neon)
+              Text("OpenSSH")
             }
             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
             .foregroundStyle(.white.opacity(0.84))
@@ -119,9 +111,9 @@ struct SSHPage: View {
 
           // Connection Form Card
           VStack(alignment: .leading, spacing: 14) {
-            Cap("Remote host")
+            Cap(l10n.t("remote_host"))
             VStack(alignment: .leading, spacing: 7) {
-              Text("IP address or hostname")
+              Text(l10n.t("ip_or_hostname"))
                 .font(.system(size: 12.5, weight: .semibold))
               HStack(spacing: 8) {
                 Image(systemName: "server.rack")
@@ -152,7 +144,7 @@ struct SSHPage: View {
 
             HStack(spacing: 12) {
               VStack(alignment: .leading, spacing: 7) {
-                Text("Username")
+                Text(l10n.t("username"))
                   .font(.system(size: 12.5, weight: .semibold))
                 TextField(combined ? "Included in address" : "Optional · SSH default", text: $user)
                   .disabled(combined)
@@ -163,7 +155,7 @@ struct SSHPage: View {
                   .glass(10, combined ? 0.025 : 0.05)
               }
               VStack(alignment: .leading, spacing: 7) {
-                Text("Port")
+                Text(l10n.t("port"))
                   .font(.system(size: 12.5, weight: .semibold))
                 TextField("22", text: $port)
                   .textFieldStyle(.plain)
@@ -195,7 +187,7 @@ struct SSHPage: View {
           // Active SSH Tabs Quick Jump
           if !openRemoteTabs.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-              Cap("Active SSH sessions")
+              Cap(l10n.t("active_ssh_sessions"))
               VStack(spacing: 7) {
                 ForEach(openRemoteTabs) { tab in
                   HStack(spacing: 10) {
@@ -220,12 +212,12 @@ struct SSHPage: View {
 
           // Recent Hosts
           VStack(alignment: .leading, spacing: 10) {
-            Cap("Recent hosts")
+            Cap(l10n.t("recent_hosts"))
             if recents.isEmpty {
               HStack(spacing: 10) {
                 Image(systemName: "clock")
                   .foregroundStyle(Color.muted)
-                Text("Connections you launch will appear here for one-click reconnect.")
+                Text(l10n.t("recent_hosts_empty"))
                   .font(.caption)
                   .foregroundStyle(Color.muted)
               }
@@ -269,33 +261,6 @@ struct SSHPage: View {
               }
             }
           }
-
-          // Enforced Security Profile
-          VStack(alignment: .leading, spacing: 10) {
-            Cap("Enforced OpenSSH hardening")
-            LazyVGrid(
-              columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 2), spacing: 9
-            ) {
-              ForEach(Self.securityFlags, id: \.flag) { item in
-                HStack(alignment: .top, spacing: 9) {
-                  Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.neon)
-                    .padding(.top, 2)
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(item.flag)
-                      .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    Text(item.detail)
-                      .font(.caption2)
-                      .foregroundStyle(Color.muted)
-                  }
-                  Spacer(minLength: 0)
-                }
-                .padding(11)
-                .glass(10, 0.03)
-              }
-            }
-          }
         }
         .padding(.horizontal, 32)
         .padding(.vertical, 22)
@@ -311,10 +276,10 @@ struct SSHPage: View {
           .foregroundStyle(target != nil ? Color.neon : Color.muted)
           .frame(width: 26, height: 26)
         VStack(alignment: .leading, spacing: 2) {
-          Text(target?.label ?? "Enter a remote host")
+          Text(target?.label ?? l10n.t("enter_remote_host"))
             .font(.system(size: 13, weight: .semibold, design: target != nil ? .monospaced : .default))
             .lineLimit(1)
-          Text(target != nil ? "ssh \(target!.arguments.dropFirst().joined(separator: " "))" : "OpenSSH · Hardened defaults")
+          Text(target != nil ? "ssh \(target!.arguments.dropFirst().joined(separator: " "))" : "OpenSSH")
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(Color.muted)
             .lineLimit(1)

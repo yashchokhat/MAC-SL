@@ -128,6 +128,9 @@ struct Sidebar: View {
     if store.selected == nil, case .cyberSecLabs = store.page { return true }
     return false
   }
+  private var isAILab: Bool {
+    store.selected == nil && store.page == .aiLab
+  }
   private var activePreset: String? {
     guard store.selected == nil else { return nil }
     switch store.page {
@@ -360,6 +363,29 @@ struct Sidebar: View {
               }
             }
           }
+          // AI / LLM Lab (Ollama & vLLM — dedicated VM or Host Mac Metal, no Tools tab)
+          Button {
+            store.openPage(.aiLab)
+          } label: {
+            HStack(spacing: 8) {
+              GeminiSparkLogo(size: 14)
+              Text(l10n.t("ai_llm_lab"))
+                .font(.system(size: 13, weight: isAILab ? .semibold : .medium))
+                .lineLimit(1)
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .background(
+              isAILab ? Color.neon.opacity(0.14) : Color.white.opacity(0.035),
+              in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+                isAILab ? Color.neon.opacity(0.75) : Color.white.opacity(0.10),
+                lineWidth: isAILab ? 1.0 : 0.7))
+            .contentShape(Rectangle())
+          }
+          .keyboardShortcut("a", modifiers: [.command, .shift])
         }
       }
 
@@ -428,9 +454,8 @@ struct Sidebar: View {
               store.select(m.id)
             } label: {
               HStack(spacing: 10) {
-                DistroIcon(d: m.distro).scaleEffect(0.9)
-                VStack(alignment: .leading, spacing: 5) {
-                  Text(m.id).fontWeight(.semibold).lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(m.id).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
                   Text(m.distro.name + " " + m.distro.version).font(.caption).lineLimit(1)
                     .foregroundStyle(Color.muted)
                 }
@@ -445,7 +470,8 @@ struct Sidebar: View {
                 ).frame(width: 7, height: 7)
                 .shadow(color: m.running ? Color.neon : .clear, radius: 4).accessibilityLabel(
                   m.status)
-              }.padding(10).modifier(Highlight(active: store.selected == m.id))
+              }.padding(.horizontal, 12).padding(.vertical, 10)
+                .modifier(Highlight(active: store.selected == m.id))
             }.contextMenu { Actions(store: store, vm: m) }.help("\(m.id) · \(m.status)")
           }
         }.padding(1)
@@ -580,12 +606,23 @@ struct Setup: View {
   @ViewState private var guiUser = ""
   @ViewState private var guiPass = ""
   @ViewState private var privateNetwork = false
+  @ViewState private var selectedProfile: Profile = .auto
   @ViewState private var edited = false
   @ViewState private var initialized = false
-  @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
-  private let maxCPU = min(32, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
-  private let maxRAM = min(
-    64, max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) * 3 / 4))
+  @AppStorage("defaultProfile") private var preset = Profile.auto.rawValue
+  private let maxCPU = Profile.maxVMCPU
+  private let maxRAM = Profile.maxVMRAM
+  private var runningUsage: (ram: Int, cpu: Int) {
+    let active = store.machines.filter(\.running)
+    return (active.reduce(0) { $0 + $1.ram }, active.reduce(0) { $0 + $1.cpu })
+  }
+  private var autoSummary: String {
+    let usage = runningUsage
+    return Profile.autoSizes(
+      gui: distro.supportsGUI && guiMode, desktop: desktopEnv, distroID: distro.id,
+      runningRAMGiB: usage.ram, runningCPUs: usage.cpu
+    ).reason
+  }
   var valid: Bool {
     let bytes = Array(name.utf8)
     guard (1...24).contains(bytes.count), (97...122).contains(bytes[0]) else { return false }
@@ -624,6 +661,7 @@ struct Setup: View {
   }
   private func profileTitle(_ p: Profile) -> String {
     switch p {
+    case .auto: l10n.t("profile_auto")
     case .light: l10n.t("profile_light")
     case .balanced: l10n.t("profile_balanced")
     case .development: l10n.t("profile_developer")
@@ -636,15 +674,19 @@ struct Setup: View {
     } else if !target.supportedDesktops.contains(desktopEnv) {
       desktopEnv = target.supportedDesktops.first ?? .xfce
     }
+    if selectedProfile == .auto {
+      apply(.auto)
+    }
   }
   func apply(_ p: Profile) {
-    let activeGUI = distro.supportsGUI && guiMode
-    let minCPU = activeGUI ? desktopEnv.recommended.cpu : 1
-    let minRAM = activeGUI ? desktopEnv.recommended.ram : 1
-    let minDisk = activeGUI ? desktopEnv.recommended.disk : 8
-    cpu = min(maxCPU, max(minCPU, p.sizes.0))
-    ram = min(maxRAM, max(minRAM, p.sizes.1))
-    disk = max(minDisk, p.sizes.2)
+    selectedProfile = p
+    let usage = runningUsage
+    let sized = p.resolvedSizes(
+      gui: distro.supportsGUI && guiMode, desktop: desktopEnv, distroID: distro.id,
+      runningRAMGiB: usage.ram, runningCPUs: usage.cpu)
+    cpu = sized.cpu
+    ram = sized.ram
+    disk = sized.disk
   }
   var choices: some View {
     Group {
@@ -654,7 +696,7 @@ struct Setup: View {
           Text("No operating systems match \"\(search)\"")
             .font(.system(size: 13)).foregroundStyle(Color.muted)
           Spacer()
-          Button("Clear") { search = "" }
+          Button(l10n.t("clear")) { search = "" }
             .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.neon)
         }
         .padding(.horizontal, 14)
@@ -860,20 +902,33 @@ struct Setup: View {
               Spacer()
               HStack(spacing: 2) {
                 ForEach(Profile.allCases, id: \.rawValue) { p in
-                  let active = (cpu, ram, disk) == p.sizes
+                  let usage = runningUsage
+                  let sized = p.resolvedSizes(
+                    gui: distro.supportsGUI && guiMode, desktop: desktopEnv, distroID: distro.id,
+                    runningRAMGiB: usage.ram, runningCPUs: usage.cpu)
+                  let active = selectedProfile == p && (cpu, ram, disk) == (sized.cpu, sized.ram, sized.disk)
                   Button {
                     withAnimation(reduce ? nil : .easeOut(duration: 0.16)) { apply(p) }
                   } label: {
-                    Text(profileTitle(p))
-                      .font(.system(size: 12, weight: active ? .semibold : .medium))
-                      .padding(.horizontal, 11)
-                      .frame(height: 26)
-                      .foregroundStyle(active ? Color.neon : Color.muted)
-                      .background(
-                        active ? Color.neon.opacity(0.15) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    HStack(spacing: 4) {
+                      if p == .auto {
+                        Image(systemName: "wand.and.stars").font(.system(size: 10.5))
+                      }
+                      Text(profileTitle(p))
+                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 26)
+                    .foregroundStyle(active ? Color.neon : Color.muted)
+                    .background(
+                      active ? Color.neon.opacity(0.15) : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                   }
-                  .help("\(p.sizes.0) vCPU · \(p.sizes.1) GiB RAM · \(p.sizes.2) GiB disk")
+                  .help(
+                    p == .auto
+                      ? autoSummary
+                      : "\(sized.cpu) vCPU · \(sized.ram) GiB RAM · \(sized.disk) GiB disk"
+                  )
                 }
               }
               .padding(3)
@@ -889,6 +944,24 @@ struct Setup: View {
               Resource(
                 name: l10n.t("disk_limit"), icon: "internaldrive", unit: "GiB", value: $disk, maxValue: 512,
                 minValue: 8, step: 8)
+            }
+            if selectedProfile == .auto {
+              let usage = runningUsage
+              let auto = Profile.autoSizes(
+                gui: distro.supportsGUI && guiMode, desktop: desktopEnv, distroID: distro.id,
+                runningRAMGiB: usage.ram, runningCPUs: usage.cpu)
+              if (cpu, ram, disk) == (auto.cpu, auto.ram, auto.disk) {
+                HStack(spacing: 6) {
+                  Image(systemName: "wand.and.stars")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.neon)
+                  Text(auto.reason)
+                    .font(.caption)
+                    .foregroundStyle(Color.muted)
+                  Spacer()
+                }
+                .padding(.horizontal, 4)
+              }
             }
           }
 
@@ -1056,7 +1129,7 @@ struct Setup: View {
 
           // Network Connectivity (Internet NAT vs Private Offline)
           VStack(alignment: .leading, spacing: 10) {
-            Cap("Network Access")
+            Cap(l10n.t("network_access"))
             HStack(spacing: 12) {
               Button {
                 privateNetwork = false
@@ -1070,8 +1143,8 @@ struct Setup: View {
                       (!privateNetwork ? Color.neon.opacity(0.14) : Color.white.opacity(0.06)),
                       in: RoundedRectangle(cornerRadius: 10))
                   VStack(alignment: .leading, spacing: 3) {
-                    Text("Internet (NAT)").font(.system(size: 13.5, weight: .semibold))
-                    Text("Normal outbound internet for updates & packages")
+                    Text(l10n.t("internet_nat")).font(.system(size: 13.5, weight: .semibold))
+                    Text(l10n.t("internet_nat_desc"))
                       .font(.caption).foregroundStyle(Color.muted)
                   }
                   Spacer(minLength: 0)
@@ -1094,8 +1167,8 @@ struct Setup: View {
                       in: RoundedRectangle(cornerRadius: 10))
                   VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                      Text("Private (Offline)").font(.system(size: 13.5, weight: .semibold))
-                      Text("ISOLATED")
+                      Text(l10n.t("private_offline")).font(.system(size: 13.5, weight: .semibold))
+                      Text(l10n.t("isolated"))
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundStyle(privateNetwork ? Color.neon : Color.muted)
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -1103,7 +1176,7 @@ struct Setup: View {
                           privateNetwork ? Color.neon.opacity(0.15) : Color.white.opacity(0.06),
                           in: Capsule())
                     }
-                    Text("No outbound internet or DNS · local host access only")
+                    Text(l10n.t("private_offline_desc"))
                       .font(.caption).foregroundStyle(Color.muted)
                   }
                   Spacer(minLength: 0)
@@ -1184,7 +1257,7 @@ struct Setup: View {
           if step == 2 {
             let effectiveGUI = distro.supportsGUI && guiMode
             VStack(alignment: .leading, spacing: 14) {
-              Cap("Ready to Launch")
+              Cap(l10n.t("ready_to_launch"))
               HStack(spacing: 16) {
                 DistroIcon(d: distro)
                   .scaleEffect(1.3)
@@ -1196,8 +1269,8 @@ struct Setup: View {
                     .foregroundStyle(Color.muted)
                 }
                 Spacer()
-                Button("Change OS") { step = 0 }.buttonStyle(QuietButton())
-                Button("Edit Config") { step = 1 }.buttonStyle(QuietButton())
+                Button(l10n.t("change_os")) { step = 0 }.buttonStyle(QuietButton())
+                Button(l10n.t("edit_config")) { step = 1 }.buttonStyle(QuietButton())
               }
               .padding(18)
               .glass(14, 0.05)
@@ -1232,7 +1305,7 @@ struct Setup: View {
           Button {
             step -= 1
           } label: {
-            Label("Back", systemImage: "chevron.left")
+            Label(l10n.t("back"), systemImage: "chevron.left")
           }
           .buttonStyle(QuietButton())
         }
@@ -1277,7 +1350,7 @@ struct Setup: View {
             step = 1
           } label: {
             HStack(spacing: 6) {
-              Text("Next: Resources & Config")
+              Text(l10n.t("next_resources"))
               Image(systemName: "arrow.right")
             }
           }
@@ -1288,7 +1361,7 @@ struct Setup: View {
             step = 2
           } label: {
             HStack(spacing: 6) {
-              Text("Next: Review & Launch")
+              Text(l10n.t("next_review"))
               Image(systemName: "arrow.right")
             }
           }
@@ -1317,15 +1390,19 @@ struct Setup: View {
       .background(Color.black.opacity(0.45))
     }.onAppear {
       if !initialized {
-        apply(Profile(rawValue: preset) ?? .balanced)
+        apply(Profile(rawValue: preset) ?? .auto)
         initialized = true
       }
       syncGUISupport(for: distro)
       suggest()
     }.onChange(of: distro) { _, value in
       syncGUISupport(for: value)
+    }.onChange(of: guiMode) { _, _ in
+      if selectedProfile == .auto { apply(.auto) }
+    }.onChange(of: desktopEnv) { _, _ in
+      if selectedProfile == .auto { apply(.auto) }
     }.onChange(of: store.machines.count) { _, _ in suggest() }.onChange(of: preset) { _, value in
-      apply(Profile(rawValue: value) ?? .balanced)
+      apply(Profile(rawValue: value) ?? .auto)
     }
   }
   private func reviewTile(_ label: String, _ icon: String, _ value: String) -> some View {
@@ -1351,6 +1428,7 @@ struct Setup: View {
 }
 struct Overview: View {
   @ObservedObject var store: Workspace
+  @ObservedObject private var l10n = L10n.shared
   let vm: Machine
   @ViewState private var liveStats: (pid: Int, rss: Int64, threads: Int)?
   func metric(_ label: String, _ icon: String, _ value: String) -> some View {
@@ -1363,7 +1441,7 @@ struct Overview: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 23) {
         HStack {
-          Cap("Machine overview")
+          Cap(l10n.t("machine_overview"))
           Spacer()
           Menu {
             Actions(store: store, vm: vm)
@@ -1453,20 +1531,20 @@ struct Overview: View {
             endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18)
         ).glass(18, 0.012).clipShape(RoundedRectangle(cornerRadius: 18))
         HStack {
-          Cap("Allocated resources & options")
+          Cap(l10n.t("allocated_resources"))
           Spacer()
           Button {
             store.editing = vm
           } label: {
-            Label("Edit resources", systemImage: "slider.horizontal.3")
+            Label(l10n.t("edit_resources"), systemImage: "slider.horizontal.3")
           }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
         }
         HStack(spacing: 0) {
-          metric("CPU", "cpu", "\(vm.cpu) vCPU")
+          metric(l10n.t("cpu"), "cpu", "\(vm.cpu) vCPU")
           Divider().frame(height: 40)
-          metric("Memory", "memorychip", "\(vm.ram) GiB")
+          metric(l10n.t("memory"), "memorychip", "\(vm.ram) GiB")
           Divider().frame(height: 40)
-          metric("Disk limit", "internaldrive", "\(vm.disk) GiB")
+          metric(l10n.t("disk_limit"), "internaldrive", "\(vm.disk) GiB")
         }.glass(14, 0.042)
         HStack(spacing: 10) {
           if vm.gui {
@@ -1510,30 +1588,30 @@ struct Overview: View {
             Button {
               store.dialog = Confirmation(action: .stop, machine: vm)
             } label: {
-              Label("Save & Stop", systemImage: "stop.fill")
+              Label(l10n.t("save_stop"), systemImage: "stop.fill")
             }
             Button {
               store.dialog = Confirmation(action: .restart, machine: vm)
             } label: {
-              Label("Restart", systemImage: "arrow.clockwise")
+              Label(l10n.t("restart"), systemImage: "arrow.clockwise")
             }
           } else {
             Button {
               store.cloning = vm
             } label: {
-              Label("Clone", systemImage: "doc.on.doc")
+              Label(l10n.t("clone"), systemImage: "doc.on.doc")
             }
           }
           Spacer()
           Button {
             store.dialog = Confirmation(action: .reset, machine: vm)
           } label: {
-            Label("Reset…", systemImage: "arrow.counterclockwise")
+            Label(l10n.t("reset"), systemImage: "arrow.counterclockwise")
           }
           Button {
             store.dialog = Confirmation(action: .delete, machine: vm)
           } label: {
-            Label("Delete…", systemImage: "trash")
+            Label(l10n.t("delete"), systemImage: "trash")
           }
         }.buttonStyle(QuietButton()).disabled(store.busy != nil || store.refreshing)
       }.padding(32).frame(maxWidth: 1000).frame(maxWidth: .infinity)
@@ -1566,6 +1644,7 @@ struct ServicePortItem: Identifiable, Hashable {
 
 struct ProjectServicesCard: View {
   @ObservedObject var store: Workspace
+  @ObservedObject private var l10n = L10n.shared
   let vm: Machine
   @ViewState private var projectMode = "none"
   @ViewState private var projectPath = ""
@@ -1698,13 +1777,13 @@ struct ProjectServicesCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Cap("Project folder & service URLs")
+        Cap(l10n.t("project_folder_ports"))
         Spacer()
         if vm.running {
           Button {
             Task { await probePorts() }
           } label: {
-            Label("Refresh ports", systemImage: "arrow.clockwise")
+            Label(l10n.t("refresh_ports"), systemImage: "arrow.clockwise")
               .font(.system(size: 11.5))
           }
           .buttonStyle(QuietButton())
@@ -1716,10 +1795,10 @@ struct ProjectServicesCard: View {
         HStack(spacing: 12) {
           Image(systemName: "folder.fill")
             .foregroundStyle(projectMode == "none" ? Color.muted : Color.neon)
-          Text("Shared folder").font(.system(size: 13, weight: .semibold)).fixedSize()
+          Text(l10n.t("shared_folder")).font(.system(size: 13, weight: .semibold)).fixedSize()
           Spacer(minLength: 8)
           HStack(spacing: 8) {
-            Text("Access")
+            Text(l10n.t("access"))
               .font(.system(size: 11.5, weight: .medium))
               .foregroundStyle(Color.muted)
               .fixedSize()
@@ -1756,7 +1835,7 @@ struct ProjectServicesCard: View {
               .truncationMode(.middle)
               .frame(maxWidth: .infinity, alignment: .leading)
               .padding(.horizontal, 10).frame(height: 32).glass(8, 0.04)
-            Button("Choose…") { pickFolder() }
+            Button(l10n.t("choose")) { pickFolder() }
               .buttonStyle(QuietButton())
           }
           Text("Guest path: \(projectPath.isEmpty ? "—" : projectPath)  ·  Unrelated folders stay private.")
@@ -2239,8 +2318,8 @@ struct TabStrip: View {
                   store.focus(tab)
                 } label: {
                   Label(
-                    "\(tab.tool?.name ?? tab.remote?.label ?? tab.machine) · \(tab.index)",
-                    systemImage: tab.remote == nil ? "apple.terminal.fill" : "server.rack"
+                    "\(tab.localTitle ?? tab.tool?.name ?? tab.remote?.label ?? tab.machine) · \(tab.index)",
+                    systemImage: tab.localTitle != nil ? "brain.head.profile" : (tab.remote == nil ? "apple.terminal.fill" : "server.rack")
                   ).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 }
                 Button {
@@ -2311,6 +2390,8 @@ struct Root: View {
                   CloneMachinePanel(embedded: true, store: store, vm: vm).id("clone-\(vm.id)")
                 } else if let vm = store.sshPreview {
                   SSHConfigPreviewPanel(embedded: true, store: store, vm: vm).id("ssh-\(vm.id)")
+                } else if let tab = store.active, let localTitle = tab.localTitle {
+                  LocalLLMShell(title: localTitle, tab: tab, store: store).id(tab.id)
                 } else if let tab = store.active, let tool = tab.tool {
                   ToolShell(tool: tool, tab: tab, store: store).id(tab.id)
                 } else if let tab = store.active, let destination = tab.remote {
@@ -2328,6 +2409,9 @@ struct Root: View {
                       .transition(change)
                   case .cyberSecLabs(let preset):
                     LabWorkspacePage(store: store, mode: .cybersec, initialPreset: preset)
+                      .transition(change)
+                  case .aiLab:
+                    AILabView(store: store)
                       .transition(change)
                   case .settings:
                     Preferences(embedded: true).transition(change)

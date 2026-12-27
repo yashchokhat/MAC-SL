@@ -53,14 +53,19 @@ jobs:
           .build/icon
           plutil -lint App/Info.plist
           plutil -lint App/MAC-SL.entitlements
-      - name: Validate SVG assets XML
+      - name: Validate SVG assets XML, shell scripts & README links
         run: |
-          python3 -c 'import xml.etree.ElementTree as ET, glob
+          bash -n Scripts/build.sh Tests/test.sh Tests/live-vm.sh
+          python3 -c 'import xml.etree.ElementTree as ET, glob, os, re
           files = sorted(glob.glob("docs/assets/*.svg"))
           assert files, "No SVG assets found"
           for f in files:
               ET.parse(f)
-              print("VALID SVG:", f)'
+              print("VALID SVG:", f)
+          readme = open("README.md", encoding="utf-8").read()
+          for m in re.findall(r"(?:src|href)=\"(docs/assets/[^\"]+)\"", readme):
+              assert os.path.isfile(m), f"Missing README asset: {m}"
+              print("FOUND ASSET:", m)'
 
   integration-tests:
     name: End-to-end engine, daemon, VZ & PTY smoke tests

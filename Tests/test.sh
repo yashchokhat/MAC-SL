@@ -92,7 +92,7 @@ test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
 test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "55"
 test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
 wait "$dpid"
-swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Localization,Terminal,Activity,Panels,LabTools,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
+swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Localization,Terminal,Activity,Panels,LabTools,AILab,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
 # Keep SSH tests local, including on Macs with custom SSH profiles.
 mv "$dir/msl" "$dir/msl-real"
 cat > "$dir/msl" <<'WRAPPER'

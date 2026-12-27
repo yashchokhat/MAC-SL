@@ -260,6 +260,7 @@ struct Console {
   let id = UUID(), machine: String, index: Int
   let remote: SSHDestination?
   let tool: LabTool?
+  let localTitle: String?
   let customCommand: String?
   var console = Console()
   private var master: FileHandle?, process: Process?
@@ -269,10 +270,11 @@ struct Console {
   @Published var loadingMessage: String?
   init(
     machine: String, index: Int, remote: SSHDestination? = nil, tool: LabTool? = nil,
-    customCommand: String? = nil
+    localTitle: String? = nil, customCommand: String? = nil
   ) {
     self.remote = remote
     self.tool = tool
+    self.localTitle = localTitle
     self.customCommand = customCommand
     self.machine = machine
     self.index = index

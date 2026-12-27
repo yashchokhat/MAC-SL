@@ -265,6 +265,7 @@ enum WorkspacePage: Hashable {
   case ssh
   case devopsLabs(String?)
   case cyberSecLabs(String?)
+  case aiLab
   case settings
   case benchmark
 }
@@ -354,17 +355,19 @@ enum WorkspacePage: Hashable {
         defaultMachine = nil
       }
       let live = Set(machines.filter(\.running).map(\.id))
-      for tab in tabs.filter({ $0.remote == nil && $0.tool == nil && !live.contains($0.machine) }) {
+      for tab in tabs.filter({
+        $0.remote == nil && $0.tool == nil && $0.localTitle == nil && !live.contains($0.machine)
+      }) {
         close(tab)
       }
-      if loaded, active?.remote == nil, active?.tool == nil, let selected,
-        !machines.contains(where: { $0.id == selected })
+      if loaded, active?.remote == nil, active?.tool == nil, active?.localTitle == nil,
+        let selected, !machines.contains(where: { $0.id == selected })
       {
         select(machines.first?.id)
       }
       if !loaded {
         loaded = true
-        guard active?.remote == nil, active?.tool == nil else { return }
+        guard active?.remote == nil, active?.tool == nil, active?.localTitle == nil else { return }
         select(
           UserDefaults.standard.string(forKey: "lastMachine").flatMap { key in
             machines.first { $0.id == key }?.id
@@ -541,9 +544,12 @@ enum WorkspacePage: Hashable {
   }
   func launch(
     _ name: String, create: [String]? = nil, desktopEnv: DesktopEnvironment? = nil,
-    guiUser: String = "", guiPass: String = ""
+    guiUser: String = "", guiPass: String = "",
+    llmProvider: String? = nil, llmModel: String = ""
   ) {
-    perform(name, create: create, desktopEnv: desktopEnv, guiUser: guiUser, guiPass: guiPass)
+    perform(
+      name, create: create, desktopEnv: desktopEnv, guiUser: guiUser, guiPass: guiPass,
+      llmProvider: llmProvider, llmModel: llmModel)
   }
   func stop(_ name: String) { perform(name, action: .stop) }
   func confirm(_ request: Confirmation, typed: String) {
@@ -627,7 +633,8 @@ enum WorkspacePage: Hashable {
   }
   private func perform(
     _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = "",
-    desktopEnv: DesktopEnvironment? = nil, guiUser: String = "", guiPass: String = ""
+    desktopEnv: DesktopEnvironment? = nil, guiUser: String = "", guiPass: String = "",
+    llmProvider: String? = nil, llmModel: String = ""
   ) {
     guard busy == nil, !refreshing else { return }
     let machine = machines.first { $0.id == name }
@@ -648,9 +655,13 @@ enum WorkspacePage: Hashable {
       }
       stages += [.boot, .shell]
       if isGUI { stages.append(.desktop) }
+      if llmProvider != nil { stages.append(.llm) }
     }
     stages.append(.refresh)
-    let title = action?.rawValue ?? (create == nil ? "Start Linux" : "Set up Linux")
+    let title =
+      action?.rawValue
+      ?? (llmProvider.map { "Set up \($0 == "vllm" ? "vLLM" : "Ollama") VM" }
+        ?? (create == nil ? "Start Linux" : "Set up Linux"))
     minimized = false
     notice = nil
     busy = Activity(name: name, title: title, stages: stages)
@@ -701,6 +712,17 @@ enum WorkspacePage: Hashable {
             try await track(setupArgs, env: setupEnv)
             viewMode[name] = true
           }
+          if let prov = llmProvider, stages.contains(.llm) {
+            busy?.advance(.llm)
+            var llmArgs = ["llm-setup", name, prov]
+            let cleanModel = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isPrivate = create.flatMap { $0.count > 12 ? $0[12] == "private" : nil } ?? false
+            if !cleanModel.isEmpty && !isPrivate {
+              llmArgs.append(cleanModel)
+            }
+            try await track(llmArgs)
+            viewMode[name] = false
+          }
         }
         try Task.checkCancellation()
         busy?.advance(.refresh)
@@ -711,8 +733,19 @@ enum WorkspacePage: Hashable {
             return
           }
           if !minimized || selected == nil || selected == name {
-            if isGUI { viewMode[name] = true }
-            open(name)
+            if let prov = llmProvider {
+              let cleanModel = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !cleanModel.isEmpty && prov == "ollama" {
+                let mslEsc = Engine.url.path.replacingOccurrences(of: "'", with: "'\\''")
+                let cmd = "'\(mslEsc)' shell '\(name)' -- ollama run '\(cleanModel)'"
+                openTerminalOnly(name, startupCommand: cmd)
+              } else {
+                openTerminalOnly(name)
+              }
+            } else {
+              if isGUI { viewMode[name] = true }
+              open(name)
+            }
           }
           notify("\(name) is running")
         } else {
@@ -746,6 +779,33 @@ enum WorkspacePage: Hashable {
     focus(tab)
     tab.connect()
   }
+  func openTerminalOnly(_ name: String, startupCommand: String? = nil) {
+    guard machines.contains(where: { $0.id == name && $0.running }) else { return }
+    viewMode[name] = false
+    if startupCommand == nil,
+      let existing = tabs.first(where: {
+        $0.machine == name && $0.remote == nil && $0.tool == nil && $0.localTitle == nil
+      })
+    {
+      focus(existing)
+      return
+    }
+    counter += 1
+    let tab = Session(
+      machine: name, index: counter,
+      customCommand: startupCommand)
+    tabs.append(tab)
+    focus(tab)
+    tab.connect()
+  }
+  func openHostLLMTerminal(title: String, command: String) {
+    counter += 1
+    let tab = Session(
+      machine: "llm:" + title, index: counter, localTitle: title, customCommand: command)
+    tabs.append(tab)
+    focus(tab)
+    tab.connect()
+  }
   func connect(_ destination: SSHDestination) {
     counter += 1
     let tab = Session(machine: "ssh:" + destination.label, index: counter, remote: destination)
@@ -754,7 +814,11 @@ enum WorkspacePage: Hashable {
     tab.connect()
   }
   func focus(_ tab: Session) {
-    if tab.remote != nil { selected = tab.machine } else { select(tab.machine) }
+    if tab.remote != nil || tab.localTitle != nil {
+      selected = tab.machine
+    } else {
+      select(tab.machine)
+    }
     current = tab.id
   }
   func close(_ tab: Session) {
@@ -765,7 +829,7 @@ enum WorkspacePage: Hashable {
         focus(next)
       } else {
         current = nil
-        if tab.remote != nil { select(machines.first?.id) }
+        if tab.remote != nil || tab.localTitle != nil { select(machines.first?.id) }
       }
     }
   }

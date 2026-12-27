@@ -91,6 +91,7 @@ private struct SpeedDial: View {
 
 struct BenchmarkPanel: View {
   var embedded: Bool = false
+  @ObservedObject private var l10n = L10n.shared
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var selectedSuite: BenchSuite? = nil  // nil = All suites
@@ -188,24 +189,19 @@ struct BenchmarkPanel: View {
     let content = VStack(alignment: .leading, spacing: 16) {
       HStack {
         VStack(alignment: .leading, spacing: 4) {
-          Cap("Apple Silicon Benchmarks")
-          Text("Engine & Virtualization").font(.system(size: embedded ? 28 : 24, weight: .bold))
+          Cap(l10n.t("apple_silicon_benchmarks"))
+          Text(l10n.t("engine_virtualization")).font(.system(size: embedded ? 28 : 24, weight: .bold))
         }
         Spacer()
         HStack(spacing: 7) {
           Circle().fill(running ? Color.neon : Color.muted).frame(width: 7, height: 7)
           Text(status).font(.system(size: 12, weight: .medium))
         }.padding(.horizontal, 13).frame(height: 30).glass(15, 0.055)
-        Button {
-          dismiss()
-        } label: {
-          Image(systemName: "xmark").frame(width: 30, height: 30).glass(15)
-        }.keyboardShortcut(.cancelAction).accessibilityLabel("Close benchmark")
       }
 
       // Suite selector
       HStack(spacing: 6) {
-        Button("All Suites") {
+        Button(l10n.t("all_suites")) {
           selectedSuite = nil
         }
         .font(.system(size: 12, weight: .semibold))
@@ -267,7 +263,7 @@ struct BenchmarkPanel: View {
 
       VStack(spacing: 8) {
         HStack {
-          Text("Speed history").font(.system(size: 12, weight: .medium))
+          Text(l10n.t("speed_history")).font(.system(size: 12, weight: .medium))
           Spacer()
           Text("\(samples.count * 6) / \(totalBatches * 6) calls").font(.caption).monospacedDigit()
             .foregroundStyle(Color.muted)

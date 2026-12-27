@@ -57,9 +57,9 @@ struct EditMachinePanel: View {
   @ViewState private var disk: Int
   @ViewState private var rosetta: Bool
   @ViewState private var nested: Bool
-  private let maxCPU = min(32, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
-  private let maxRAM = min(
-    64, max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) * 3 / 4))
+  @ViewState private var selectedProfile: Profile? = nil
+  private let maxCPU = Profile.maxVMCPU
+  private let maxRAM = Profile.maxVMRAM
   init(embedded: Bool = false, store: Workspace, vm: Machine) {
     self.embedded = embedded
     self.store = store
@@ -74,10 +74,19 @@ struct EditMachinePanel: View {
     cpu != vm.cpu || ram != vm.ram || disk != vm.disk || rosetta != vm.rosetta
       || nested != vm.nested
   }
+  private var otherRunning: (ram: Int, cpu: Int) {
+    let others = store.machines.filter { $0.running && $0.id != vm.id }
+    return (others.reduce(0) { $0 + $1.ram }, others.reduce(0) { $0 + $1.cpu })
+  }
   func apply(_ p: Profile) {
-    cpu = min(maxCPU, p.sizes.0)
-    ram = min(maxRAM, p.sizes.1)
-    disk = max(vm.disk, p.sizes.2)
+    selectedProfile = p
+    let other = otherRunning
+    let sized = p.resolvedSizes(
+      gui: vm.gui, desktop: vm.desktopEnv, distroID: vm.distro.id,
+      runningRAMGiB: other.ram, runningCPUs: other.cpu, minDiskFloor: vm.disk)
+    cpu = sized.cpu
+    ram = sized.ram
+    disk = max(vm.disk, sized.disk)
   }
   var body: some View {
     let content = VStack(alignment: .leading, spacing: 18) {
@@ -111,17 +120,37 @@ struct EditMachinePanel: View {
           Cap("Resources")
           Spacer()
           ForEach(Profile.allCases, id: \.rawValue) { p in
-            let active = cpu == min(maxCPU, p.sizes.0) && ram == min(maxRAM, p.sizes.1)
-              && disk == max(vm.disk, p.sizes.2)
+            let other = otherRunning
+            let sized = p.resolvedSizes(
+              gui: vm.gui, desktop: vm.desktopEnv, distroID: vm.distro.id,
+              runningRAMGiB: other.ram, runningCPUs: other.cpu, minDiskFloor: vm.disk)
+            let active =
+              selectedProfile == p
+              || (selectedProfile == nil && cpu == sized.cpu && ram == sized.ram
+                && disk == max(vm.disk, sized.disk))
             Button {
               apply(p)
             } label: {
-              Text(p.rawValue).font(.system(size: 11, weight: .medium)).padding(.horizontal, 9)
-                .frame(height: 25).foregroundStyle(active ? Color.neon : Color.muted)
-                .background(
-                  active ? Color.neon.opacity(0.15) : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 7))
+              HStack(spacing: 4) {
+                if p == .auto {
+                  Image(systemName: "wand.and.stars").font(.system(size: 10))
+                }
+                Text(p.rawValue).font(.system(size: 11, weight: .medium))
+              }
+              .padding(.horizontal, 9)
+              .frame(height: 25).foregroundStyle(active ? Color.neon : Color.muted)
+              .background(
+                active ? Color.neon.opacity(0.15) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7))
             }
+            .help(
+              p == .auto
+                ? Profile.autoSizes(
+                  gui: vm.gui, desktop: vm.desktopEnv, distroID: vm.distro.id,
+                  runningRAMGiB: other.ram, runningCPUs: other.cpu
+                ).reason
+                : "\(sized.cpu) vCPU · \(sized.ram) GiB RAM · \(max(vm.disk, sized.disk)) GiB disk"
+            )
           }
         }
         HStack(spacing: 10) {
@@ -354,6 +383,12 @@ struct ActivityPanel: View {
               .monospacedDigit()
               .contentTransition(.numericText())
               .foregroundStyle(Color.neon)
+          } else if let llm = job.llmProgress, let f = llm.fraction {
+            Text("\(Int(f * 100))%")
+              .font(.system(size: 26, weight: .bold, design: .rounded))
+              .monospacedDigit()
+              .contentTransition(.numericText())
+              .foregroundStyle(Color.neon)
           } else {
             Text("Step \(job.step + 1) of \(job.stages.count)")
               .font(.system(size: 12, design: .monospaced))
@@ -366,6 +401,22 @@ struct ActivityPanel: View {
             .progressViewStyle(.linear)
             .tint(Color.neon)
             .animation(reduced ? nil : .smooth(duration: 0.45), value: job.download?.fraction)
+        } else if let llm = job.llmProgress {
+          VStack(alignment: .leading, spacing: 6) {
+            if let frac = llm.fraction {
+              ProgressView(value: frac)
+                .progressViewStyle(.linear)
+                .tint(Color.neon)
+                .animation(reduced ? nil : .smooth(duration: 0.35), value: frac)
+            } else {
+              ProgressView()
+                .progressViewStyle(.linear)
+                .tint(Color.neon)
+            }
+            Text(llm.detail)
+              .font(.system(size: 11.5, design: .monospaced))
+              .foregroundStyle(Color.muted)
+          }
         }
 
         if let sample = job.download {
@@ -502,24 +553,108 @@ struct ActivityPanel: View {
 }
 
 enum Profile: String, CaseIterable {
+  case auto = "Auto"
   case light = "Light"
   case balanced = "Balanced"
   case development = "Developer"
   case pro = "Pro"
+
+  static var hostCores: Int { max(2, ProcessInfo.processInfo.activeProcessorCount) }
+  static var hostRAMGiB: Int { max(4, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)) }
+  static var maxVMCPU: Int { min(32, max(2, hostCores - 1)) }
+  static var maxVMRAM: Int { min(64, max(2, hostRAMGiB * 3 / 4)) }
+  static var freeDiskGiB: Int {
+    guard let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+      let free = attrs[.systemFreeSize] as? Int64
+    else { return 64 }
+    return max(16, Int(free / 1_073_741_824))
+  }
+
+  /// Host-aware automatic sizing that leaves macOS healthy headroom
+  /// and adapts to GUI desktops, container/Kubernetes stacks, and active VMs.
+  static func autoSizes(
+    gui: Bool = false,
+    desktop: DesktopEnvironment = .xfce,
+    distroID: String = "",
+    runningRAMGiB: Int = 0,
+    runningCPUs: Int = 0
+  ) -> (cpu: Int, ram: Int, disk: Int, reason: String) {
+    let cores = hostCores
+    let totalRAM = hostRAMGiB
+    let freeDisk = freeDiskGiB
+    let hostReserveRAM = max(4, Int(Double(totalRAM) * 0.35))
+    let availableRAM = max(2, totalRAM - hostReserveRAM - runningRAMGiB)
+    let availableCPU = max(1, (cores - 2) - runningCPUs)
+
+    let lowerID = distroID.lowercased()
+    let isHeavyStack = ["k3s", "k8s", "kubernetes", "docker", "podman", "minikube", "buildkit", "faasd"]
+      .contains { lowerID.contains($0) }
+
+    var targetCPU = isHeavyStack ? min(4, max(2, cores / 3)) : max(2, cores / 4)
+    var targetRAM = isHeavyStack ? min(6, max(3, totalRAM / 4)) : min(4, max(2, totalRAM / 6))
+    var targetDisk = isHeavyStack ? 40 : 28
+
+    if gui {
+      targetCPU = max(targetCPU, desktop.recommended.cpu)
+      targetRAM = max(targetRAM, desktop.recommended.ram)
+      targetDisk = max(targetDisk, desktop.recommended.disk)
+    }
+
+    let cpu = max(1, min(maxVMCPU, min(targetCPU, max(2, availableCPU))))
+    let ram = max(1, min(maxVMRAM, min(targetRAM, max(2, availableRAM))))
+    let diskCap = max(16, min(128, (freeDisk * 40) / 100))
+    let rawDisk = max(gui ? max(24, desktop.recommended.disk) : 16, min(targetDisk, diskCap))
+    let disk = max(8, ((rawDisk + 7) / 8) * 8)
+
+    let workload = gui ? "\(desktop.label) GUI" : (isHeavyStack ? "containers/K8s" : "CLI")
+    let availNote = runningRAMGiB > 0 ? " · \(runningRAMGiB) GiB in use" : ""
+    let reason = "Auto-tuned for \(cores)-core · \(totalRAM) GiB Mac (\(freeDisk) GiB free\(availNote)) · \(workload)"
+    return (cpu, ram, disk, reason)
+  }
+
   var sizes: (Int, Int, Int) {
     switch self {
-    case .light: (1, 1, 16)
-    case .balanced: (2, 2, 24)
-    case .development: (4, 4, 48)
-    case .pro: (8, 8, 64)
+    case .auto:
+      let s = Self.autoSizes()
+      return (s.cpu, s.ram, s.disk)
+    case .light: return (1, 1, 16)
+    case .balanced: return (2, 2, 24)
+    case .development: return (4, 4, 48)
+    case .pro: return (8, 8, 64)
     }
+  }
+
+  func resolvedSizes(
+    gui: Bool = false,
+    desktop: DesktopEnvironment = .xfce,
+    distroID: String = "",
+    runningRAMGiB: Int = 0,
+    runningCPUs: Int = 0,
+    minDiskFloor: Int = 8
+  ) -> (cpu: Int, ram: Int, disk: Int) {
+    let base: (Int, Int, Int)
+    if self == .auto {
+      let s = Self.autoSizes(
+        gui: gui, desktop: desktop, distroID: distroID,
+        runningRAMGiB: runningRAMGiB, runningCPUs: runningCPUs)
+      base = (s.cpu, s.ram, s.disk)
+    } else {
+      base = sizes
+    }
+    let minCPU = gui ? desktop.recommended.cpu : 1
+    let minRAM = gui ? desktop.recommended.ram : 1
+    let minDisk = max(minDiskFloor, gui ? desktop.recommended.disk : 8)
+    let cpu = max(1, min(Self.maxVMCPU, max(minCPU, base.0)))
+    let ram = max(1, min(Self.maxVMRAM, max(minRAM, base.1)))
+    let disk = max(minDisk, min(512, base.2))
+    return (cpu, ram, disk)
   }
 }
 struct Preferences: View {
   var embedded: Bool = false
   @ObservedObject private var l10n = L10n.shared
   @AppStorage("terminalFont") private var font = 14
-  @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
+  @AppStorage("defaultProfile") private var preset = Profile.auto.rawValue
   @AppStorage("showStatus") private var status = true
   @ViewState private var vmBytes: Int64?
   @ViewState private var cacheBytes: Int64?
@@ -582,12 +717,18 @@ struct Preferences: View {
         ForEach(Profile.allCases, id: \.rawValue) { p in
           Text(
             l10n.t(
-              p == .light ? "profile_light"
+              p == .auto ? "profile_auto"
+                : p == .light ? "profile_light"
                 : p == .balanced ? "profile_balanced"
                 : p == .development ? "profile_developer" : "profile_pro")
           ).tag(p.rawValue)
         }
       }.pickerStyle(.segmented)
+      if preset == Profile.auto.rawValue {
+        Label(Profile.autoSizes().reason, systemImage: "wand.and.stars")
+          .font(.caption)
+          .foregroundStyle(Color.muted)
+      }
       Divider()
       Cap(l10n.t("terminal"))
       HStack {
@@ -656,7 +797,7 @@ struct Preferences: View {
       HStack {
         Button(l10n.t("restore_defaults")) {
           font = 14
-          preset = Profile.balanced.rawValue
+          preset = Profile.auto.rawValue
           status = true
           l10n.language = .en
         }.foregroundStyle(Color.neon)
@@ -936,6 +1077,8 @@ struct LabWorkspacePage: View {
   let mode: LabMode
   let initialPreset: String?
 
+  @Namespace private var labTabNS
+  @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var activeTab: LabTab = .presets
   @ViewState private var labStep = 0
   @ViewState private var presets = LabPresetInfo.fallback
@@ -1006,9 +1149,9 @@ struct LabWorkspacePage: View {
     case "sec-forensics": ["Forensics, RE & Malware"]
     case "sec-redblue": ["Exploitation & Red Team", "Web & API Security"]
     case "docker-dev", "podman-dev": ["Containers & Registries"]
-    case "k3s-dev": ["Kubernetes & Mesh"]
-    case "devops-ci": ["CI/CD & GitOps"]
-    case "linux-sysadmin", "web-stack": ["Linux & Sysadmin", "Observability & Load"]
+    case "k3s-dev": ["Kubernetes & GitOps"]
+    case "devops-ci": ["CI/CD, Linting & Data"]
+    case "linux-sysadmin", "web-stack": ["Proxies, Mesh & Edge", "Observability & Load"]
     default: mode == .cybersec ? ["Network & Recon"] : ["Containers & Registries"]
     }
   }
@@ -1178,16 +1321,26 @@ struct LabWorkspacePage: View {
         ForEach(LabTab.allCases, id: \.rawValue) { tab in
           let active = activeTab == tab
           Button {
-            activeTab = tab
+            withAnimation(reduce ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+              activeTab = tab
+            }
           } label: {
             Text(tab.title(for: mode))
               .font(.system(size: 12.5, weight: active ? .semibold : .medium))
               .foregroundStyle(active ? Color.neon : Color.muted)
               .frame(maxWidth: .infinity)
               .frame(height: 32)
-              .background(
-                active ? Color.neon.opacity(0.15) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+              .background {
+                if active {
+                  RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.neon.opacity(0.16))
+                    .overlay(
+                      RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.neon.opacity(0.32), lineWidth: 0.8))
+                    .matchedGeometryEffect(id: "labTabPill", in: labTabNS)
+                }
+              }
+              .contentShape(Rectangle())
           }
         }
       }
@@ -1197,33 +1350,104 @@ struct LabWorkspacePage: View {
   }
 
   var body: some View {
+    let contentMaxWidth: CGFloat = 1120
+    let isLockedPresets = !store.labToolsReady && activeTab == .presets && !store.labToolsInstalled
     VStack(spacing: 0) {
-      if activeTab == .tools {
-        VStack(alignment: .leading, spacing: 18) {
-          labHeaderAndTabs
+      // Single persistent header & tab bar so width NEVER jumps when switching Labs ↔ Tools
+      labHeaderAndTabs
+        .padding(.horizontal, 28)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: contentMaxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity)
+
+      // Smoothly animated tab body sharing the exact same maxWidth
+      ZStack(alignment: .top) {
+        if isLockedPresets {
+          ScrollView {
+            VStack(spacing: 16) {
+              ZStack {
+                Circle()
+                  .fill(Color.neon.opacity(0.12))
+                  .frame(width: 72, height: 72)
+                if store.labToolsSettingUp {
+                  LoadingSpinner()
+                } else {
+                  Image(systemName: "lock.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(Color.neon)
+                }
+              }
+              VStack(spacing: 6) {
+                Text(
+                  store.labToolsSettingUp
+                    ? (store.labToolsStatus ?? l10n.t("sandbox_preparing"))
+                    : l10n.t("labs_disabled_title")
+                )
+                .font(.system(size: 20, weight: .bold))
+                Text(l10n.t("labs_disabled_desc"))
+                  .font(.system(size: 13))
+                  .foregroundStyle(Color.muted)
+                  .multilineTextAlignment(.center)
+                  .frame(maxWidth: 500)
+                if let err = store.labToolsError {
+                  Text(err).font(.caption).foregroundStyle(Color.red)
+                }
+              }
+              if !store.labToolsSettingUp {
+                HStack(spacing: 10) {
+                  Button {
+                    store.enableLabTools()
+                  } label: {
+                    Label(l10n.t("sandbox_download_btn"), systemImage: "arrow.down.circle.fill")
+                  }
+                  .buttonStyle(MainButton())
+                  Button {
+                    withAnimation(reduce ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                      activeTab = .tools
+                    }
+                  } label: {
+                    Label("Browse \(LabTool.catalog(for: mode).count) Tools", systemImage: "square.grid.2x2")
+                  }
+                  .buttonStyle(QuietButton())
+                }
+              }
+            }
+            .padding(38)
+            .frame(maxWidth: .infinity)
+            .glass(16, 0.045)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 6)
+            .frame(maxWidth: contentMaxWidth)
+            .frame(maxWidth: .infinity)
+          }
+          .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 8)))
+        } else if activeTab == .tools {
           LabToolsView(
             store: store, mode: mode, category: $toolsCategory,
             highlightedToolID: $highlightedToolID
           )
-            .frame(maxHeight: .infinity)
-        }
-        .padding(.horizontal, 28)
-        .padding(.top, 20)
-        .padding(.bottom, 12)
-        .frame(maxWidth: 1180, maxHeight: .infinity, alignment: .top)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 20) {
-            labHeaderAndTabs
+          .padding(.horizontal, 28)
+          .padding(.bottom, 12)
+          .frame(maxWidth: contentMaxWidth, maxHeight: .infinity, alignment: .top)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 8)))
+        } else {
+          ScrollView {
             presetsTab
+              .padding(.horizontal, 28)
+              .padding(.bottom, 22)
+              .frame(maxWidth: contentMaxWidth)
+              .frame(maxWidth: .infinity)
           }
-          .padding(.horizontal, 32)
-          .padding(.vertical, 22)
-          .frame(maxWidth: 980)
-          .frame(maxWidth: .infinity)
+          .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 8)))
         }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .animation(reduce ? nil : .easeInOut(duration: 0.22), value: activeTab)
+      .animation(reduce ? nil : .easeInOut(duration: 0.22), value: isLockedPresets)
 
+      if activeTab == .presets && !isLockedPresets {
         Divider()
 
         // Sticky Footer Bar
@@ -1611,8 +1835,8 @@ struct LabWorkspacePage: View {
               Image(systemName: "globe")
                 .foregroundStyle(!customPrivateNet ? Color.neon : Color.muted)
               VStack(alignment: .leading, spacing: 2) {
-                Text("Internet (NAT)").font(.system(size: 12.5, weight: .semibold))
-                Text("Normal outbound internet for updates & packages").font(.caption2)
+                Text(l10n.t("internet_nat")).font(.system(size: 12.5, weight: .semibold))
+                Text(l10n.t("internet_nat_desc")).font(.caption2)
                   .foregroundStyle(Color.muted)
               }
               Spacer()
@@ -1629,8 +1853,8 @@ struct LabWorkspacePage: View {
               Image(systemName: "lock.shield.fill")
                 .foregroundStyle(customPrivateNet ? Color.neon : Color.muted)
               VStack(alignment: .leading, spacing: 2) {
-                Text("Private (Offline)").font(.system(size: 12.5, weight: .semibold))
-                Text("No outbound internet or DNS — isolated sandbox").font(.caption2)
+                Text(l10n.t("private_offline")).font(.system(size: 12.5, weight: .semibold))
+                Text(l10n.t("private_offline_desc")).font(.caption2)
                   .foregroundStyle(Color.muted)
               }
               Spacer()

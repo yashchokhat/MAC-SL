@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MenuBarPanel: View {
   @ObservedObject var store: Workspace
+  @ObservedObject private var l10n = L10n.shared
   @Environment(\.openWindow) private var openWindow
   @ViewState private var stats = [String: (pid: Int, rss: Int64, threads: Int)]()
 
@@ -118,7 +119,7 @@ struct MenuBarPanel: View {
         Button {
           bringToFront()
         } label: {
-          Label("Open", systemImage: "macwindow")
+          Label(l10n.t("open"), systemImage: "macwindow")
             .font(.system(size: 12, weight: .semibold))
             .padding(.horizontal, 11).frame(height: 30)
             .glass(9, 0.085)
@@ -152,7 +153,7 @@ struct MenuBarPanel: View {
             }
             .frame(height: 4)
             HStack {
-              Text("Memory pressure")
+              Text(l10n.t("memory_pressure"))
               Spacer()
               Text("\(Int(ramUsageFraction * 100))% of allocated")
                 .monospacedDigit()
@@ -167,12 +168,12 @@ struct MenuBarPanel: View {
       // Machines list — one click opens app & focuses terminal
       VStack(alignment: .leading, spacing: 8) {
         HStack {
-          Text("MACHINES")
+          Text(l10n.t("machines").uppercased())
             .font(.system(size: 10, weight: .bold, design: .monospaced))
             .tracking(1.2)
             .foregroundStyle(Color.muted)
           Spacer()
-          Text("Click to open terminal")
+          Text(l10n.t("click_open_terminal"))
             .font(.system(size: 10.5))
             .foregroundStyle(Color.muted.opacity(0.8))
         }
@@ -299,7 +300,7 @@ struct MenuBarPanel: View {
           store.select(nil)
           bringToFront()
         } label: {
-          Label("New VM", systemImage: "plus")
+          Label(l10n.t("new_vm"), systemImage: "plus")
             .font(.system(size: 12, weight: .semibold))
             .padding(.horizontal, 11).frame(height: 31)
             .glass(9, 0.065)
@@ -319,7 +320,7 @@ struct MenuBarPanel: View {
         Button {
           NSApp.terminate(nil)
         } label: {
-          Text("Quit")
+          Text(l10n.t("quit"))
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Color.muted)
             .padding(.horizontal, 11).frame(height: 31)

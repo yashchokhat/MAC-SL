@@ -12,7 +12,7 @@ import Foundation
       precondition(byId[xfceOnly]?.supportedDesktops == [.xfce], xfceOnly)
     }
     precondition(AppLanguage.allCases.count == 12)
-    precondition(LabTool.cybersec.count >= 120 && LabTool.devops.count >= 55)
+    precondition(LabTool.cybersec.count >= 168 && LabTool.devops.count >= 80)
     precondition(Set(LabTool.cybersec.map(\.id)).count == LabTool.cybersec.count)
     precondition(Set(LabTool.devops.map(\.id)).count == LabTool.devops.count)
     let origLang = L10n.shared.language
@@ -34,11 +34,13 @@ import Foundation
     let layout = TourLayout(CGSize(width: 920, height: 628))
     let large = TourLayout(CGSize(width: 1920, height: 1048))
     precondition(large.art > 800 && large.scale > 1.5 && large.art > layout.art)
-    precondition(Tour.pages.count == 5 && EngineWalkthrough.steps.count == 4)
-    for id in 1...5 {
+    precondition(Tour.pages.count == 6 && EngineWalkthrough.steps.count == 4)
+    for id in 1...6 {
       let data = try Data(contentsOf: URL(fileURLWithPath: "App/Assets/Slide\(id).png"))
       precondition(data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
     }
+    let creatorData = try Data(contentsOf: URL(fileURLWithPath: "App/Assets/Creator.png"))
+    precondition(creatorData.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
     let options = try await Engine.run(["catalog"]).split(separator: "\n").map(String.init)
     precondition(options == Distro.all.map(\.id) && Set(options).count == 55)
     let remote = SSHDestination("demo@192.0.2.1", port: "2222")!

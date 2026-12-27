@@ -122,6 +122,7 @@ struct Activity: Identifiable {
     case boot = "Boot Linux"
     case shell = "Prepare shell"
     case desktop = "Set up Linux desktop"
+    case llm = "Set up LLM provider"
     case stop = "Shut down Linux"
     case edit = "Update machine"
     case clone = "Clone machine"
@@ -133,16 +134,34 @@ struct Activity: Identifiable {
   let name: String, title: String, stages: [Phase]
   var step = 0, lines = [String]()
   var download: Download?
+  var llmProgress: (fraction: Double?, label: String, detail: String)?
   var phase: Phase { stages[step] }
-  var label: String { download != nil ? "Download Linux image" : phase.rawValue }
+  var label: String {
+    if let llm = llmProgress { return llm.label }
+    return download != nil ? "Download Linux image" : phase.rawValue
+  }
   mutating func advance(_ stage: Phase) {
     guard let i = stages.firstIndex(of: stage), i > step else { return }
     step = i
     download = nil
+    if stage != .llm { llmProgress = nil }
   }
   mutating func received(_ text: String) {
     let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !message.isEmpty else { return }
+    if message.hasPrefix("PROGRESS:") {
+      let parts = message.split(separator: ":", maxSplits: 2)
+      if parts.count == 3, let pct = Int(parts[1]) {
+        let frac: Double? = pct >= 0 ? min(1.0, max(0.0, Double(pct) / 100.0)) : nil
+        let detail = String(parts[2])
+        llmProgress = (
+          fraction: frac,
+          label: pct >= 0 ? "Downloading Ollama · \(pct)%" : "Downloading Ollama…",
+          detail: detail
+        )
+        return
+      }
+    }
     if message.hasPrefix("PROGRESS\t") {
       let parts = message.split(separator: "\t")
       if parts.count >= 5,

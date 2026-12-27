@@ -15,6 +15,12 @@ if [[ "$(uname -m)" != "arm64" ]] || [[ "$(sysctl -n kern.hv_support 2>/dev/null
 fi
 
 if [[ "${SKIP_BUILD:-0}" != "1" && ! -x MAC-SL.app/Contents/Resources/runtime/bin/msl ]]; then
+  source_dir="${LIMA_PREFIX:-/opt/homebrew/opt/lima}"
+  bottle="$HOME/Library/Caches/Homebrew/lima--2.3.2"
+  if [[ ! -x "$source_dir/bin/limactl" && ! -f "$bottle" ]]; then
+    echo "SKIP: Lima 2.3.2 runtime not installed on runner — live-vm test skipped"
+    exit 0
+  fi
   ./Scripts/build.sh
 fi
 

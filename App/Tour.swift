@@ -36,7 +36,8 @@ struct SlideArtwork: View {
   }
   static func preloadAll() {
     DispatchQueue.global(qos: .userInitiated).async {
-      for i in 1...5 { _ = load("Slide\(i)") }
+      for i in 1...6 { _ = load("Slide\(i)") }
+      _ = load("Creator")
     }
   }
   var body: some View {
@@ -56,7 +57,7 @@ struct SlideArtwork: View {
       }
     }
     .frame(width: size, height: size)
-    .shadow(color: Color.neon.opacity(0.18), radius: 22 * min(1.3, scale), y: 6)
+    .shadow(color: Color.neon.opacity(name == "Slide6" ? 0.28 : 0.18), radius: 24 * min(1.3, scale), y: 8)
     .accessibilityHidden(true)
   }
 }
@@ -119,6 +120,10 @@ struct Tour: View {
     (
       "Coming later", "Agentic AI",
       "Choose between private on-device Local LLMs on Apple Silicon or your own Cloud API Key to explain commands and fix errors."
+    ),
+    (
+      "Developed by", "Yash P. Chokhat",
+      "Engineer focused on DevSecOps, cloud-native systems, high-performance Golang & Rust tooling, and practical Agentic AI integrations for modern developer workflows."
     ),
   ]
   var last: Bool { page == Self.pages.count - 1 }
@@ -344,7 +349,7 @@ struct Tour: View {
         }.fixedSize(horizontal: false, vertical: true)
       }
 
-    default:
+    case 4:
       VStack(alignment: .leading, spacing: 11 * s) {
         HStack(spacing: 11 * s) {
           featureTile(
@@ -373,7 +378,117 @@ struct Tour: View {
         .padding(.horizontal, 13 * s).padding(.vertical, 8 * s)
         .glass(11 * s, 0.05)
       }
+
+    default:
+      VStack(alignment: .leading, spacing: 11 * s) {
+        // Role & expertise pills
+        HStack(spacing: 6 * s) {
+          ForEach(["Dev&SecOps", "Cloud", "Golang · Rust", "Agentic AI"], id: \.self) { tag in
+            Text(tag)
+              .font(.system(size: 10.5 * s, weight: .semibold, design: .monospaced))
+              .foregroundStyle(Color.neon)
+              .padding(.horizontal, 9 * s).padding(.vertical, 4 * s)
+              .background(Color.neon.opacity(0.12), in: Capsule())
+              .overlay(Capsule().stroke(Color.neon.opacity(0.32), lineWidth: 0.7))
+          }
+        }
+
+        // Social action buttons
+        HStack(spacing: 10 * s) {
+          Button {
+            if let u = URL(string: "https://github.com/yashchokhat/") { NSWorkspace.shared.open(u) }
+          } label: {
+            HStack(spacing: 7 * s) {
+              Image(systemName: "chevron.left.forwardslash.chevron.right")
+              Text("GitHub")
+              Image(systemName: "arrow.up.right").font(.system(size: 10 * s, weight: .bold))
+            }
+            .font(.system(size: 12.5 * s, weight: .semibold))
+            .foregroundStyle(Color.ink)
+            .padding(.horizontal, 15 * s).frame(height: 35 * s)
+            .background(
+              LinearGradient(
+                colors: [Color(hex: 0x45BCFF), Color.neon, Color(hex: 0x168CE0)],
+                startPoint: .top, endPoint: .bottom),
+              in: RoundedRectangle(cornerRadius: 10 * s, style: .continuous))
+            .shadow(color: Color.neon.opacity(0.28), radius: 10, y: 3)
+          }.help("https://github.com/yashchokhat/")
+
+          Button {
+            if let u = URL(string: "https://www.linkedin.com/in/y%C4%81sh/") {
+              NSWorkspace.shared.open(u)
+            }
+          } label: {
+            HStack(spacing: 7 * s) {
+              Image(systemName: "person.badge.shield.checkmark.fill").foregroundStyle(Color.neon)
+              Text("LinkedIn").foregroundStyle(.white)
+              Image(systemName: "arrow.up.right").font(.system(size: 10 * s, weight: .bold))
+                .foregroundStyle(Color.muted)
+            }
+            .font(.system(size: 12.5 * s, weight: .semibold))
+            .padding(.horizontal, 15 * s).frame(height: 35 * s)
+            .glass(10 * s, 0.08)
+          }.help("https://www.linkedin.com/in/y%C4%81sh/")
+        }
+
+        // Featured ecosystem projects
+        Text("FEATURED PROJECTS")
+          .font(.system(size: 9.5 * s, weight: .bold, design: .monospaced))
+          .tracking(1.4 * s)
+          .foregroundStyle(Color.muted)
+          .padding(.top, 2 * s)
+
+        VStack(spacing: 8 * s) {
+          devProjectRow(
+            "Vertex onCloud", "Cloud-native distributed infrastructure & orchestration platform",
+            "CLOUD", "cloud.fill", "https://github.com/yashchokhat/Vertex-onCloud", s)
+          devProjectRow(
+            "Vertex onEdge", "Lightweight edge computing runtime for local & distributed nodes",
+            "EDGE", "cpu.fill", "https://github.com/yashchokhat/Vertex-On-Edge", s)
+          devProjectRow(
+            "Container-ON Agent", "Autonomous container telemetry & Agentic AI operations helper",
+            "AI · OPS", "shippingbox.fill", "https://github.com/yashchokhat/ContainerON-Agent", s)
+        }
+      }
     }
+  }
+
+  func devProjectRow(
+    _ title: String, _ subtitle: String, _ badge: String, _ icon: String, _ url: String,
+    _ s: CGFloat
+  ) -> some View {
+    Button {
+      if let target = URL(string: url) { NSWorkspace.shared.open(target) }
+    } label: {
+      HStack(spacing: 12 * s) {
+        Image(systemName: icon)
+          .font(.system(size: 14.5 * s, weight: .semibold))
+          .foregroundStyle(Color.neon)
+          .frame(width: 34 * s, height: 34 * s)
+          .background(Color.neon.opacity(0.14), in: RoundedRectangle(cornerRadius: 9 * s))
+          .overlay(
+            RoundedRectangle(cornerRadius: 9 * s).stroke(Color.neon.opacity(0.28), lineWidth: 0.7))
+        VStack(alignment: .leading, spacing: 2 * s) {
+          HStack(spacing: 7 * s) {
+            Text(title).font(.system(size: 13.5 * s, weight: .semibold)).foregroundStyle(.white)
+            Text(badge)
+              .font(.system(size: 8.5 * s, weight: .bold, design: .monospaced))
+              .foregroundStyle(Color.neon)
+              .padding(.horizontal, 6 * s).padding(.vertical, 2 * s)
+              .background(Color.neon.opacity(0.12), in: Capsule())
+          }
+          Text(subtitle).font(.system(size: 11.5 * s)).foregroundStyle(Color.muted).lineLimit(1)
+        }
+        Spacer(minLength: 6 * s)
+        Image(systemName: "arrow.up.right")
+          .font(.system(size: 11.5 * s, weight: .semibold))
+          .foregroundStyle(Color.neon)
+      }
+      .padding(.horizontal, 13 * s).padding(.vertical, 9 * s)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .modifier(Highlight(active: false))
+    }
+    .help("Open \(url)")
   }
 
   func slideView(index: Int, layout l: TourLayout, width: CGFloat) -> some View {

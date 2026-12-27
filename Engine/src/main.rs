@@ -11,7 +11,7 @@ mod workflow;
 use std::{
     env, fs, io,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
@@ -130,7 +130,7 @@ homebrew-linux\n\
 experimental/u7s\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | host-llm-status ollama|vllm | host-llm-install ollama|vllm | host-llm-start ollama|vllm [MODEL] | host-llm-stop ollama|vllm | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | llm-setup NAME ollama|vllm [MODEL] | llm-status NAME ollama|vllm | llm-models NAME ollama|vllm | llm-pull NAME ollama|vllm MODEL | llm-rm NAME ollama|vllm MODEL | llm-prompt NAME ollama|vllm MODEL | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -167,6 +167,209 @@ fn parse_desktop(s: &str) -> Result<&'static str> {
         _ => Err("Invalid desktop environment.".into()),
     }
 }
+fn which_in_path(binary: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        let cand = dir.join(binary);
+        if let Ok(meta) = fs::metadata(&cand) {
+            if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Fast-path guest `sh -s`: uses direct OpenSSH (~35ms) when `ssh.config` is present
+/// and falls back cleanly to bundled `limactl shell` otherwise.
+fn guest_sh_command(bin: &Path, home: &Path, name: &str) -> Command {
+    if let Some(ssh) =
+        fastpath::direct_ssh_command(&home.join(name), name, &["sh".into(), "-s".into()], false)
+    {
+        return ssh;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.env("LIMA_HOME", home)
+        .args(["shell", name, "--", "sh", "-s"]);
+    cmd
+}
+
+fn find_host_llm_bin(provider: &str, home_root: &Path) -> Option<String> {
+    if provider == "ollama" {
+        let candidates = [
+            PathBuf::from("/opt/homebrew/bin/ollama"),
+            PathBuf::from("/usr/local/bin/ollama"),
+            PathBuf::from("/Applications/Ollama.app/Contents/Resources/ollama"),
+            home_root.join("Applications/Ollama.app/Contents/Resources/ollama"),
+            home_root.join(".local/bin/ollama"),
+        ];
+        for c in candidates {
+            if c.is_file() {
+                return Some(c.to_string_lossy().into_owned());
+            }
+        }
+        which_in_path("ollama")
+    } else {
+        let venv_py = home_root.join(".mac-sl/vllm/bin/python");
+        if venv_py.is_file() {
+            let ok = Command::new(&venv_py)
+                .args(["-c", "import vllm"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok {
+                return Some(
+                    home_root
+                        .join(".mac-sl/vllm/bin/vllm")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        which_in_path("vllm")
+    }
+}
+
+fn probe_loopback_http(port: u16, path: &str) -> bool {
+    use io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+}
+
+fn start_host_llm(provider: &str, model: &str, home_root: &Path) -> Result<()> {
+    use std::process::Stdio;
+    let log_dir = home_root.join(".mac-sl");
+    let _ = fs::create_dir_all(&log_dir);
+    if provider == "ollama" {
+        if probe_loopback_http(11434, "/api/tags") {
+            return Ok(());
+        }
+        let bin = find_host_llm_bin("ollama", home_root)
+            .ok_or_else(|| "Ollama is not installed on this Mac yet.".to_string())?;
+        let log_file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("host-ollama.log"))
+            .map_err(|e| format!("Could not open Ollama log: {e}"))?;
+        let log_err = log_file
+            .try_clone()
+            .map_err(|e| format!("Could not open Ollama log: {e}"))?;
+        Command::new(&bin)
+            .arg("serve")
+            .env("OLLAMA_HOST", "127.0.0.1:11434")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .map_err(|e| format!("Could not start Ollama: {e}"))?;
+        for _ in 0..24 {
+            if probe_loopback_http(11434, "/api/tags") {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        Err("Ollama started but did not respond on 127.0.0.1:11434.".into())
+    } else {
+        if probe_loopback_http(8000, "/v1/models") {
+            return Ok(());
+        }
+        let py = home_root.join(".mac-sl/vllm/bin/python");
+        if !py.is_file() {
+            return Err("vLLM is not installed on this Mac yet.".into());
+        }
+        let target_model = if model.is_empty() {
+            "Qwen/Qwen2.5-0.5B-Instruct"
+        } else {
+            model
+        };
+        let log_file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("host-vllm.log"))
+            .map_err(|e| format!("Could not open vLLM log: {e}"))?;
+        let log_err = log_file
+            .try_clone()
+            .map_err(|e| format!("Could not open vLLM log: {e}"))?;
+        Command::new(&py)
+            .args([
+                "-m",
+                "vllm.entrypoints.openai.api_server",
+                "--model",
+                target_model,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8000",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .map_err(|e| format!("Could not start vLLM: {e}"))?;
+        Ok(())
+    }
+}
+
+fn parse_llm_provider(value: &str) -> Result<&'static str> {
+    match value {
+        "ollama" => Ok("ollama"),
+        "vllm" => Ok("vllm"),
+        _ => Err("Choose provider 'ollama' or 'vllm'.".into()),
+    }
+}
+
+fn parse_llm_model(value: &str) -> Result<&str> {
+    if value.is_empty() || value.len() > 80 || value.starts_with('-') {
+        return Err("Invalid model name.".into());
+    }
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+    {
+        return Err("Invalid model name characters.".into());
+    }
+    Ok(value)
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -611,6 +814,121 @@ fn run(a: &[String]) -> Result<()> {
         if cache_dir.is_dir() && !cache_dir.is_symlink() {
             fs::remove_dir_all(&cache_dir).map_err(|e| format!("Could not clear cache: {e}"))?;
         }
+        return Ok(());
+    }
+    if op == "host-llm-status" && a.len() == 2 {
+        let provider = parse_llm_provider(&a[1])?;
+        let bin_path = find_host_llm_bin(provider, &home_root);
+        let installed = bin_path.is_some();
+        let (port, health_path) = if provider == "ollama" {
+            (11434u16, "/api/tags")
+        } else {
+            (8000u16, "/v1/models")
+        };
+        let running = probe_loopback_http(port, health_path);
+        let endpoint = if provider == "ollama" {
+            "http://127.0.0.1:11434"
+        } else {
+            "http://127.0.0.1:8000/v1"
+        };
+        println!(
+            "{}\t{}\t{}\t{}",
+            if installed { "INSTALLED" } else { "MISSING" },
+            if running { "RUNNING" } else { "STOPPED" },
+            bin_path.unwrap_or_default(),
+            endpoint
+        );
+        return Ok(());
+    }
+    if op == "host-llm-install" && a.len() == 2 {
+        let provider = parse_llm_provider(&a[1])?;
+        if provider == "ollama" {
+            if find_host_llm_bin("ollama", &home_root).is_none() {
+                let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+                    .into_iter()
+                    .find(|p| Path::new(p).is_file());
+                if let Some(brew_bin) = brew {
+                    let status = Command::new(brew_bin)
+                        .args(["install", "ollama"])
+                        .status()
+                        .map_err(|e| format!("Could not run Homebrew: {e}"))?;
+                    if !status.success() {
+                        return Err("Homebrew failed to install Ollama.".into());
+                    }
+                } else {
+                    let script = r#"set -e
+TMPDIR_LLM="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_LLM"' EXIT
+curl -fsSL "https://ollama.com/download/Ollama-darwin.zip" -o "$TMPDIR_LLM/Ollama.zip"
+unzip -q "$TMPDIR_LLM/Ollama.zip" -d "$TMPDIR_LLM"
+DEST="/Applications"
+[ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
+rm -rf "$DEST/Ollama.app"
+mv "$TMPDIR_LLM/Ollama.app" "$DEST/Ollama.app"
+mkdir -p "$HOME/.local/bin"
+if [ -x "$DEST/Ollama.app/Contents/Resources/ollama" ]; then
+  ln -sf "$DEST/Ollama.app/Contents/Resources/ollama" "$HOME/.local/bin/ollama"
+fi
+"#;
+                    let status = Command::new("/bin/sh")
+                        .args(["-c", script])
+                        .status()
+                        .map_err(|e| format!("Could not download Ollama for macOS: {e}"))?;
+                    if !status.success() {
+                        return Err("Could not install Ollama on macOS.".into());
+                    }
+                }
+            }
+            start_host_llm("ollama", "", &home_root)?;
+            println!("HOST_LLM_READY\tollama");
+            return Ok(());
+        } else {
+            let venv = home_root.join(".mac-sl/vllm");
+            if !venv.join("bin/python").is_file() {
+                let status = Command::new("/usr/bin/python3")
+                    .args(["-m", "venv", &venv.to_string_lossy()])
+                    .status()
+                    .map_err(|e| format!("Could not create Python venv: {e}"))?;
+                if !status.success() {
+                    return Err("Could not create ~/.mac-sl/vllm environment.".into());
+                }
+            }
+            let status = Command::new(venv.join("bin/pip"))
+                .args(["install", "--upgrade", "vllm"])
+                .status()
+                .map_err(|e| format!("Could not run pip: {e}"))?;
+            if !status.success() {
+                return Err(
+                    "vLLM could not be installed on this Mac (try Ollama on Host Mac, or run inside a Linux VM)."
+                        .into(),
+                );
+            }
+            println!("HOST_LLM_READY\tvllm");
+            return Ok(());
+        }
+    }
+    if op == "host-llm-start" && (2..=3).contains(&a.len()) {
+        let provider = parse_llm_provider(&a[1])?;
+        let model = match a.get(2) {
+            Some(m) if !m.trim().is_empty() => parse_llm_model(m.trim())?,
+            _ => "",
+        };
+        start_host_llm(provider, model, &home_root)?;
+        println!("HOST_LLM_STARTED\t{provider}");
+        return Ok(());
+    }
+    if op == "host-llm-stop" && a.len() == 2 {
+        let provider = parse_llm_provider(&a[1])?;
+        if provider == "ollama" {
+            let _ = Command::new("/usr/bin/pkill")
+                .args(["-f", "ollama serve"])
+                .status();
+        } else {
+            let _ = Command::new("/usr/bin/pkill")
+                .args(["-f", "vllm.entrypoints.openai.api_server"])
+                .status();
+        }
+        println!("HOST_LLM_STOPPED\t{provider}");
         return Ok(());
     }
     if op == "host-resources" {
@@ -1553,13 +1871,8 @@ sudo chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.vnc/macsl.passwd"
 sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
 "#;
                 let apply_pass = |pw: &str| -> Result<()> {
-                    let mut c = Command::new(&bin);
-                    c.env("LIMA_HOME", &home)
-                        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                        .env_remove("LIMA_TEMPLATES_PATH")
-                        .env_remove("SSH")
-                        .current_dir(&root)
-                        .args(["shell", name, "--", "sh", "-s"])
+                    let mut c = guest_sh_command(&bin, &home, name);
+                    c.current_dir(&root)
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
                         .stderr(Stdio::piped());
@@ -1944,8 +2257,7 @@ if [ "$READY" != "1" ]; then
 fi
 echo DESKTOP_READY
 "#;
-                let mut child = cmd
-                    .args(["shell", name, "--", "sh", "-s"])
+                let mut child = guest_sh_command(&bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Desktop setup failed: {e}"))?;
@@ -1958,6 +2270,517 @@ echo DESKTOP_READY
                     .map_err(|e| format!("Desktop setup failed: {e}"))?;
                 if !status.success() {
                     return Err("Desktop setup failed inside the Linux guest.".into());
+                }
+                return Ok(());
+            }
+            "llm-setup" if (3..=4).contains(&a.len()) => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the AI/LLM machine before installing a provider.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                let model = match a.get(3) {
+                    Some(m) if !m.trim().is_empty() => parse_llm_model(m.trim())?,
+                    _ => "",
+                };
+                let header = format!(
+                    "LLM_PROVIDER={}\nLLM_MODEL={}\n",
+                    sh_quote(provider),
+                    sh_quote(model)
+                );
+                let script = r#"set -e
+export DEBIAN_FRONTEND=noninteractive
+wait_apt() {
+  for _ in $(seq 1 90); do
+    if ! sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 \
+       && ! sudo fuser /var/lib/apt/lists/lock >/dev/null 2>&1 \
+       && ! sudo fuser /var/lib/dpkg/lock >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+}
+if command -v apt-get >/dev/null 2>&1; then
+  wait_apt
+  sudo dpkg --configure -a >/dev/null 2>&1 || true
+  if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    sudo apt-get -o DPkg::Lock::Timeout=300 update -y
+    sudo apt-get -o DPkg::Lock::Timeout=300 install -y curl ca-certificates zstd tar python3 python3-venv python3-pip
+  fi
+elif command -v dnf >/dev/null 2>&1; then
+  sudo dnf install -y curl ca-certificates zstd tar python3 python3-pip >/dev/null 2>&1 || true
+elif command -v pacman >/dev/null 2>&1; then
+  sudo pacman -Sy --noconfirm curl ca-certificates zstd tar python python-pip >/dev/null 2>&1 || true
+elif command -v apk >/dev/null 2>&1; then
+  sudo apk add --no-cache curl ca-certificates zstd tar python3 py3-pip >/dev/null 2>&1 || true
+fi
+
+if [ "$LLM_PROVIDER" = "ollama" ]; then
+  if ! command -v ollama >/dev/null 2>&1; then
+    echo "Installing Ollama (resumable verified archive download)..."
+    TMP_ZST="/var/tmp/macsl-ollama-arm64.tar.zst"
+    TMP_TGZ="/var/tmp/macsl-ollama-arm64.tgz"
+    DOWNLOADED=""
+    ARCH="$(uname -m)"
+    case "$ARCH" in
+      aarch64|arm64) OLLAMA_ARCH="arm64" ;;
+      x86_64|amd64) OLLAMA_ARCH="amd64" ;;
+      *) OLLAMA_ARCH="arm64" ;;
+    esac
+
+    download_resumable() {
+      URL="$1"
+      DEST="$2"
+      TOTAL="$(curl -sIL --ipv4 --connect-timeout 12 "$URL" 2>/dev/null | awk 'tolower($1)=="content-length:"{v=$2} END{gsub(/\r/,"",v); print v+0}')"
+      [ -z "$TOTAL" ] && TOTAL=0
+      (
+        while [ ! -f "${DEST}.done" ]; do
+          if [ -f "$DEST" ]; then
+            CUR="$(wc -c < "$DEST" 2>/dev/null || echo 0)"
+            CUR="$(echo "$CUR" | tr -d '[:space:]')"
+            if [ "$TOTAL" -gt 0 ] 2>/dev/null; then
+              PCT=$(( CUR * 100 / TOTAL ))
+              [ "$PCT" -gt 100 ] && PCT=100
+              CUR_MB=$(( CUR / 1048576 ))
+              TOT_MB=$(( TOTAL / 1048576 ))
+              echo "PROGRESS:${PCT}:${CUR_MB} MB / ${TOT_MB} MB"
+            else
+              CUR_MB=$(( CUR / 1048576 ))
+              echo "PROGRESS:-1:${CUR_MB} MB downloaded"
+            fi
+          fi
+          sleep 2
+        done
+      ) &
+      MON_PID=$!
+      rm -f "${DEST}.done"
+      OK=0
+      for TRY in 1 2 3 4 5; do
+        if curl -sSL --fail --ipv4 -C - --connect-timeout 20 --speed-limit 8192 --speed-time 45 -o "$DEST" "$URL"; then
+          OK=1
+          break
+        fi
+        RC=$?
+        # HTTP 416 = already completely downloaded
+        if [ "$RC" -eq 33 ] || [ "$RC" -eq 22 ]; then
+          if [ -f "$DEST" ] && [ "$TOTAL" -gt 0 ] && [ "$(wc -c < "$DEST" | tr -d '[:space:]')" -ge "$TOTAL" ]; then
+            OK=1
+            break
+          fi
+        fi
+        echo "Network hiccup (attempt $TRY/5), resuming download in 3s..."
+        sleep 3
+      done
+      touch "${DEST}.done"
+      wait "$MON_PID" 2>/dev/null || true
+      rm -f "${DEST}.done"
+      [ "$OK" = "1" ]
+    }
+
+    for URL in \
+      "https://ollama.com/download/ollama-linux-${OLLAMA_ARCH}.tar.zst" \
+      "https://github.com/ollama/ollama/releases/latest/download/ollama-linux-${OLLAMA_ARCH}.tar.zst"; do
+      echo "Fetching $URL"
+      if download_resumable "$URL" "$TMP_ZST"; then
+        echo "Verifying archive integrity..."
+        if zstd -t "$TMP_ZST" >/dev/null 2>&1; then
+          DOWNLOADED="zst"
+          break
+        fi
+        echo "Downloaded archive failed integrity check, clearing and retrying..." >&2
+        rm -f "$TMP_ZST"
+      fi
+    done
+    if [ "$DOWNLOADED" = "zst" ]; then
+      echo "PROGRESS:100:Extracting Ollama..."
+      sudo mkdir -p /usr/local
+      sudo tar --zstd -xf "$TMP_ZST" -C /usr/local
+      if [ ! -x /usr/local/bin/ollama ] && [ -x /usr/local/ollama ]; then
+        sudo mv /usr/local/ollama /usr/local/bin/ollama
+      fi
+      rm -f "$TMP_ZST" "$TMP_TGZ"
+    else
+      for URL in \
+        "https://ollama.com/download/ollama-linux-${OLLAMA_ARCH}.tgz" \
+        "https://github.com/ollama/ollama/releases/latest/download/ollama-linux-${OLLAMA_ARCH}.tgz"; do
+        echo "Fallback: fetching $URL"
+        if download_resumable "$URL" "$TMP_TGZ"; then
+          echo "Verifying archive integrity..."
+          if gzip -t "$TMP_TGZ" >/dev/null 2>&1; then
+            echo "PROGRESS:100:Extracting Ollama..."
+            sudo mkdir -p /usr/local
+            sudo tar -xzf "$TMP_TGZ" -C /usr/local
+            DOWNLOADED="tgz"
+            rm -f "$TMP_ZST" "$TMP_TGZ"
+            break
+          fi
+          rm -f "$TMP_TGZ"
+        fi
+      done
+    fi
+    if ! command -v ollama >/dev/null 2>&1; then
+      echo "Could not finish Ollama download. Partial file kept at /var/tmp so retrying resumes where it stopped." >&2
+      exit 1
+    fi
+  else
+    echo "Ollama already installed."
+  fi
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if ! id ollama >/dev/null 2>&1; then
+      sudo useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama >/dev/null 2>&1 || true
+    fi
+    OLLAMA_BIN="$(command -v ollama)"
+    if [ ! -f /etc/systemd/system/ollama.service ]; then
+      sudo tee /etc/systemd/system/ollama.service >/dev/null <<EOF
+[Unit]
+Description=Ollama Service
+After=network-online.target
+
+[Service]
+ExecStart=${OLLAMA_BIN} serve
+User=ollama
+Group=ollama
+Restart=always
+RestartSec=3
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+
+[Install]
+WantedBy=default.target
+EOF
+    fi
+    sudo mkdir -p /etc/systemd/system/ollama.service.d
+    sudo tee /etc/systemd/system/ollama.service.d/macsl.conf >/dev/null <<'EOF'
+[Service]
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+EOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now ollama >/dev/null 2>&1 || true
+    sudo systemctl restart ollama
+  else
+    pkill -x ollama >/dev/null 2>&1 || true
+    OLLAMA_HOST=127.0.0.1:11434 nohup ollama serve >/tmp/macsl-ollama.log 2>&1 </dev/null &
+  fi
+  READY=0
+  for _ in $(seq 1 30); do
+    if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "$READY" != "1" ]; then
+    echo "Ollama did not respond on 127.0.0.1:11434." >&2
+    exit 1
+  fi
+  if [ -n "$LLM_MODEL" ]; then
+    echo "Pulling starter model: $LLM_MODEL"
+    ollama pull "$LLM_MODEL"
+  fi
+  echo LLM_READY_OLLAMA
+elif [ "$LLM_PROVIDER" = "vllm" ]; then
+  if command -v apt-get >/dev/null 2>&1 && ! python3 -m venv --help >/dev/null 2>&1; then
+    wait_apt
+    sudo apt-get -o DPkg::Lock::Timeout=300 install -y python3-venv python3-pip
+  fi
+  if [ ! -d /opt/macsl-vllm ]; then
+    echo "Creating isolated vLLM environment..."
+    sudo python3 -m venv /opt/macsl-vllm
+    sudo chown -R "$(id -un):$(id -gn)" /opt/macsl-vllm
+  fi
+  if ! /opt/macsl-vllm/bin/python -c "import vllm" >/dev/null 2>&1; then
+    echo "Installing vLLM (CPU/ARM64 — this may take several minutes)..."
+    /opt/macsl-vllm/bin/pip install --upgrade pip >/dev/null 2>&1 || true
+    VLLM_TARGET_DEVICE=cpu /opt/macsl-vllm/bin/pip install vllm || {
+      echo "vLLM install failed on this guest architecture/OS. Ollama works natively on ARM64 Linux." >&2
+      exit 1
+    }
+  fi
+  sudo tee /usr/local/bin/macsl-vllm-serve.sh >/dev/null <<'EOF'
+#!/bin/sh
+MODEL="${1:-Qwen/Qwen2.5-0.5B-Instruct}"
+pkill -f "vllm.entrypoints.openai.api_server" >/dev/null 2>&1 || true
+nohup /opt/macsl-vllm/bin/python -m vllm.entrypoints.openai.api_server \
+  --model "$MODEL" --host 127.0.0.1 --port 8000 --device cpu \
+  >/tmp/macsl-vllm.log 2>&1 </dev/null &
+EOF
+  sudo chmod 0755 /usr/local/bin/macsl-vllm-serve.sh
+  if [ -n "$LLM_MODEL" ]; then
+    echo "Starting vLLM server with model: $LLM_MODEL"
+    /usr/local/bin/macsl-vllm-serve.sh "$LLM_MODEL"
+  fi
+  echo LLM_READY_VLLM
+fi
+"#;
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("LLM setup failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child.wait().map_err(|e| format!("LLM setup failed: {e}"))?;
+                if !status.success() {
+                    return Err(format!("{provider} setup failed inside the Linux guest."));
+                }
+                return Ok(());
+            }
+            "llm-status" if a.len() == 3 => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                if verify_stopped(&bin, &home, name)? {
+                    let port = if provider == "ollama" { 11434 } else { 8000 };
+                    println!("UNKNOWN\tSTOPPED\t{port}\thttp://127.0.0.1:{port}");
+                    return Ok(());
+                }
+                let header = format!("LLM_PROVIDER={}\n", sh_quote(provider));
+                let script = r#"if [ "$LLM_PROVIDER" = "ollama" ]; then
+  INST="MISSING"; command -v ollama >/dev/null 2>&1 && INST="INSTALLED"
+  RUN="STOPPED"
+  if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 1.5 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    RUN="RUNNING"
+  fi
+  printf '%s\t%s\t11434\thttp://127.0.0.1:11434\n' "$INST" "$RUN"
+else
+  INST="MISSING"; [ -x /opt/macsl-vllm/bin/python ] && /opt/macsl-vllm/bin/python -c "import vllm" >/dev/null 2>&1 && INST="INSTALLED"
+  RUN="STOPPED"
+  if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 1.5 http://127.0.0.1:8000/v1/models >/dev/null 2>&1; then
+    RUN="RUNNING"
+  fi
+  printf '%s\t%s\t8000\thttp://127.0.0.1:8000/v1\n' "$INST" "$RUN"
+fi
+"#;
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("LLM status check failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("LLM status check failed: {e}"))?;
+                if !status.success() {
+                    return Err("Could not query LLM status inside guest.".into());
+                }
+                return Ok(());
+            }
+            "llm-models" if a.len() == 3 => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the AI/LLM machine first.".into());
+                }
+                let header = format!("LLM_PROVIDER={}\n", sh_quote(provider));
+                let script = r#"python3 - <<'PY'
+import json, os, urllib.request
+provider = os.environ.get("LLM_PROVIDER", "ollama")
+try:
+    if provider == "ollama":
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for m in data.get("models", []):
+            name = m.get("name", "")
+            size = int(m.get("size", 0))
+            mb = f"{size / (1024**3):.1f} GB" if size >= 1024**3 else f"{size / (1024**2):.0f} MB"
+            if name:
+                print(f"{name}\t{mb}")
+    else:
+        with urllib.request.urlopen("http://127.0.0.1:8000/v1/models", timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for m in data.get("data", []):
+            mid = m.get("id", "")
+            if mid:
+                print(f"{mid}\tvLLM")
+except Exception:
+    pass
+PY
+"#;
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Could not list LLM models: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("Could not list LLM models: {e}"))?;
+                if !status.success() {
+                    return Err("Could not list models inside guest.".into());
+                }
+                return Ok(());
+            }
+            "llm-pull" if a.len() == 4 => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the AI/LLM machine first.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                let model = parse_llm_model(&a[3])?;
+                let header = format!(
+                    "LLM_PROVIDER={}\nLLM_MODEL={}\n",
+                    sh_quote(provider),
+                    sh_quote(model)
+                );
+                let script = r#"set -e
+if [ "$LLM_PROVIDER" = "ollama" ]; then
+  ollama pull "$LLM_MODEL"
+else
+  if [ -x /usr/local/bin/macsl-vllm-serve.sh ]; then
+    /usr/local/bin/macsl-vllm-serve.sh "$LLM_MODEL"
+    echo "Launching vLLM with $LLM_MODEL"
+  else
+    echo "vLLM is not installed yet." >&2
+    exit 1
+  fi
+fi
+"#;
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Model pull failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("Model pull failed: {e}"))?;
+                if !status.success() {
+                    return Err(format!("Failed to pull {model}."));
+                }
+                return Ok(());
+            }
+            "llm-rm" if a.len() == 4 => {
+                use io::Write;
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the AI/LLM machine first.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                let model = parse_llm_model(&a[3])?;
+                if provider != "ollama" {
+                    return Err("Model removal is supported for Ollama.".into());
+                }
+                let header = format!("LLM_MODEL={}\n", sh_quote(model));
+                let script = "set -e\nollama rm \"$LLM_MODEL\"\n";
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Model remove failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("Model remove failed: {e}"))?;
+                if !status.success() {
+                    return Err(format!("Failed to remove {model}."));
+                }
+                return Ok(());
+            }
+            "llm-prompt" if a.len() == 4 => {
+                use io::{Read, Write};
+                use std::process::Stdio;
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if verify_stopped(&bin, &home, name)? {
+                    return Err("Start the AI/LLM machine first.".into());
+                }
+                let provider = parse_llm_provider(&a[2])?;
+                let model = parse_llm_model(&a[3])?;
+                let mut prompt_buf = String::new();
+                io::stdin()
+                    .take(65_536)
+                    .read_to_string(&mut prompt_buf)
+                    .map_err(|e| format!("Could not read prompt: {e}"))?;
+                if prompt_buf.trim().is_empty() {
+                    return Err("Prompt cannot be empty.".into());
+                }
+                let prompt_b64 = base64_encode(prompt_buf.as_bytes());
+                let header = format!(
+                    "LLM_PROVIDER={}\nLLM_MODEL={}\nLLM_PROMPT_B64={}\n",
+                    sh_quote(provider),
+                    sh_quote(model),
+                    sh_quote(&prompt_b64)
+                );
+                let script = r#"python3 - <<'PY'
+import base64, json, os, time, urllib.request
+provider = os.environ["LLM_PROVIDER"]
+model = os.environ["LLM_MODEL"]
+prompt = base64.b64decode(os.environ["LLM_PROMPT_B64"]).decode("utf-8", errors="replace")
+t0 = time.monotonic()
+try:
+    if provider == "ollama":
+        body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        ms = int((time.monotonic() - t0) * 1000)
+        tokens = int(data.get("eval_count") or 0)
+        eval_ns = int(data.get("eval_duration") or 0)
+        tps = round(tokens / (eval_ns / 1e9), 1) if eval_ns > 0 else (round(tokens / max(0.05, ms / 1000.0), 1) if tokens > 0 else 0.0)
+        print(json.dumps({"ok": True, "response": data.get("response", ""), "latency_ms": ms, "tokens": tokens, "tok_per_sec": tps}))
+    else:
+        body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 512}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:8000/v1/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        ms = int((time.monotonic() - t0) * 1000)
+        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        tokens = int(data.get("usage", {}).get("completion_tokens") or 0)
+        tps = round(tokens / max(0.05, ms / 1000.0), 1) if tokens > 0 else 0.0
+        print(json.dumps({"ok": True, "response": text, "latency_ms": ms, "tokens": tokens, "tok_per_sec": tps}))
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+    raise SystemExit(1)
+PY
+"#;
+                let mut child = guest_sh_command(&bin, &home, name)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Prompt execution failed: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(header.as_bytes());
+                    let _ = stdin.write_all(script.as_bytes());
+                }
+                let status = child
+                    .wait()
+                    .map_err(|e| format!("Prompt execution failed: {e}"))?;
+                if !status.success() {
+                    return Err("LLM prompt request failed.".into());
                 }
                 return Ok(());
             }
@@ -2337,5 +3160,29 @@ mod tests {
         for bad in ["", "1abc", "Bad", "a;id", "a b", "../x"] {
             assert!(!valid_linux_user(bad), "expected invalid: {bad}");
         }
+    }
+
+    #[test]
+    fn llm_provider_and_model_validation() {
+        assert_eq!(parse_llm_provider("ollama").unwrap(), "ollama");
+        assert_eq!(parse_llm_provider("vllm").unwrap(), "vllm");
+        for bad in ["", "llamacpp", "localai", "openai", "ollama;id"] {
+            assert!(parse_llm_provider(bad).is_err(), "expected invalid: {bad}");
+        }
+        for ok in [
+            "qwen2.5:0.5b",
+            "llama3.2:1b",
+            "deepseek-r1:1.5b",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+        ] {
+            assert!(parse_llm_model(ok).is_ok(), "expected valid: {ok}");
+        }
+        for bad in ["", "-rm", "model name", "a;ls", "a$(id)", "a'b"] {
+            assert!(parse_llm_model(bad).is_err(), "expected invalid: {bad}");
+        }
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+        assert_eq!(base64_encode(b"MAC-SL"), "TUFDLVNM");
+        assert!(which_in_path("sh").is_some());
+        assert!(which_in_path("macsl-definitely-missing-binary").is_none());
     }
 }
