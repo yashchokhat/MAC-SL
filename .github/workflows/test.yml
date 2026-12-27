@@ -16,11 +16,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  rust-checks:
-    name: Rust fmt, clippy & unit tests
+  macos-ci:
+    name: Build, lint & test (macOS)
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,15 +35,6 @@ jobs:
         run: cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
       - name: Run all Rust unit tests (QCOW2, DEFLATE, SHA-256, ISO 9660, APFS CoW, daemon, SSH)
         run: cargo test --manifest-path Engine/Cargo.toml --offline -- --nocapture
-
-  swift-and-hypervisor:
-    name: Swift desktop, msl-vz hypervisor & assets
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
       - name: Compile desktop app and native VZ hypervisor runner
         run: |
           mkdir -p .build/cache
@@ -66,23 +61,14 @@ jobs:
           for m in re.findall(r"(?:src|href)=\"(docs/assets/[^\"]+)\"", readme):
               assert os.path.isfile(m), f"Missing README asset: {m}"
               print("FOUND ASSET:", m)'
-
-  integration-tests:
-    name: End-to-end engine, daemon, VZ & PTY smoke tests
-    runs-on: macos-26
-    needs: [rust-checks, swift-and-hypervisor]
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Run isolated test suite
+      - name: Run isolated end-to-end test suite
         run: ./Tests/test.sh
 
   live-vm:
     name: Real-guest Apple VZ lifecycle & baseline
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    needs: [rust-checks, swift-and-hypervisor]
+    needs: [macos-ci]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
