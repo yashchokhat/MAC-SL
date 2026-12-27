@@ -402,7 +402,7 @@ struct AILabView: View {
 
   private let vmName = "ai-llm"
   private static let llmOSIDs = [
-    "ubuntu-24.04", "ubuntu-22.04", "debian-13", "debian-12", "fedora-45", "rocky-9",
+    "debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04", "fedora-45", "rocky-9",
   ]
   private var llmCompatibleOS: [Distro] {
     let byId = Dictionary(uniqueKeysWithValues: Distro.all.map { ($0.id, $0) })
@@ -420,7 +420,7 @@ struct AILabView: View {
   @ViewState private var modelSort: LLMSortOption = .recommended
   @ViewState private var modelSearch = ""
   @ViewState private var customModelTag = ""
-  @ViewState private var selectedOSID = "ubuntu-24.04"
+  @ViewState private var selectedOSID = "debian-13"
   @ViewState private var privateNetwork = false
 
   // Compute resources (Auto by default)
@@ -884,7 +884,8 @@ struct AILabView: View {
         HStack {
           Cap("LLM-Compatible ARM64 Linux OS")
           Spacer()
-          Text("6 verified distributions").font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
+          Text("Debian 13 recommended · 324 MB lightweight shared lab OS")
+            .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
         }
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 220, maximum: 360), spacing: 10)],
@@ -892,14 +893,25 @@ struct AILabView: View {
         ) {
           ForEach(llmCompatibleOS) { os in
             let active = selectedOSID == os.id
+            let isRecommended = os.id == "debian-13"
             Button {
               withAnimation(reduce ? nil : .easeOut(duration: 0.14)) { selectedOSID = os.id }
             } label: {
               HStack(spacing: 12) {
                 DistroIcon(d: os).frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                  Text(os.name).font(.system(size: 13.5, weight: .semibold))
-                  Text(os.version).font(.system(size: 11)).foregroundStyle(Color.muted)
+                  HStack(spacing: 6) {
+                    Text(os.name).font(.system(size: 13.5, weight: .semibold))
+                    if isRecommended {
+                      Text("RECOMMENDED")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(Color.ink)
+                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                        .background(Color.neon, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                  }
+                  Text(isRecommended ? "\(os.version) · Shared lab image" : os.version)
+                    .font(.system(size: 11)).foregroundStyle(Color.muted).lineLimit(1)
                 }
                 Spacer()
                 Image(systemName: active ? "checkmark.circle.fill" : "circle")

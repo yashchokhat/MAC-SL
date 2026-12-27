@@ -306,7 +306,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
             description: "Systemd, networking & monitoring".into(),
             machines: vec![LabMachine {
                 name: "linux-sysadmin".into(),
-                template: "ubuntu-24.04".into(),
+                template: "debian-13".into(),
                 image_digest: None,
                 cpus: 2,
                 ram: 2,
@@ -322,7 +322,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
             machines: vec![
                 LabMachine {
                     name: "ci-app".into(),
-                    template: "ubuntu-24.04".into(),
+                    template: "debian-13".into(),
                     image_digest: None,
                     cpus: 2,
                     ram: 2,
@@ -348,7 +348,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
             description: "Web, API & PostgreSQL Linux stack".into(),
             machines: vec![LabMachine {
                 name: "web-stack".into(),
-                template: "ubuntu-24.04".into(),
+                template: "debian-13".into(),
                 image_digest: None,
                 cpus: 2,
                 ram: 2,
@@ -378,7 +378,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
             description: "Network defense & packet analysis".into(),
             machines: vec![LabMachine {
                 name: "sec-net".into(),
-                template: "ubuntu-24.04".into(),
+                template: "debian-13".into(),
                 image_digest: None,
                 cpus: 2,
                 ram: 2,
@@ -409,7 +409,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
             machines: vec![
                 LabMachine {
                     name: "sec-sensor".into(),
-                    template: "ubuntu-24.04".into(),
+                    template: "debian-13".into(),
                     image_digest: None,
                     cpus: 2,
                     ram: 2,
@@ -419,7 +419,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
                 },
                 LabMachine {
                     name: "sec-target".into(),
-                    template: "alpine-3.25".into(),
+                    template: "debian-13".into(),
                     image_digest: None,
                     cpus: 1,
                     ram: 1,

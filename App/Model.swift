@@ -293,6 +293,12 @@ enum WorkspacePage: Hashable {
   @Published var labToolsSettingUp = false
   @Published var labToolsStatus: String?
   @Published var labToolsError: String?
+  @Published var labToolsStartedAt: Date?
+  @Published var labToolsProgress: Double = 0
+  @Published var labToolsStep: Int = 0
+  @Published var labToolsETA: String?
+  @Published var labToolsLogs = [String]()
+  private var labToolsTask: Task<Void, Never>?
   private var desktopTunnels = [String: DesktopTunnel]()
   func desktopTunnel(for vmID: String) -> DesktopTunnel {
     if let existing = desktopTunnels[vmID] { return existing }
@@ -398,49 +404,34 @@ enum WorkspacePage: Hashable {
       .appendingPathComponent(".mac-sl/vms/macsl-tools/lima.yaml").path
     return FileManager.default.fileExists(atPath: yaml)
   }
+  func cancelLabTools() {
+    if busy?.name == "macsl-tools" || busy?.name == toolEnvMachine?.id {
+      cancelActivity()
+    }
+    labToolsTask?.cancel()
+    labToolsTask = nil
+    labToolsSettingUp = false
+    labToolsStatus = nil
+    labToolsStartedAt = nil
+    labToolsProgress = 0
+    labToolsStep = 0
+    labToolsETA = nil
+  }
   func enableLabTools() {
-    guard !labToolsSettingUp else { return }
-    labToolsSettingUp = true
+    guard busy == nil, !refreshing else { return }
     labToolsError = nil
-    labToolsStatus = "Checking isolated tool environment…"
-    Task {
-      defer {
-        labToolsSettingUp = false
-        labToolsStatus = nil
-      }
-      do {
-        let target = toolEnvMachine?.id ?? "macsl-tools"
-        if !labToolsInstalled && target == "macsl-tools" {
-          labToolsStatus = "Creating isolated tool environment…"
-          _ = try await Engine.run(["create", "macsl-tools", "docker", "2", "2", "24"])
-          labToolsStatus = "Downloading base runtime image…"
-          _ = try? await Engine.run(["prefetch", "macsl-tools"])
-        }
-        if !labToolsReady {
-          labToolsStatus = "Starting isolated tool environment…"
-          _ = try await Engine.run(["start", target])
-        }
-        labToolsStatus = "Verifying isolated runtime…"
-        var ready = false
-        for _ in 0..<15 {
-          if (try? await Engine.run(["run", target, "--", "sh", "-lc", "docker info >/dev/null 2>&1"]))
-            != nil
-          {
-            ready = true
-            break
-          }
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-        await refresh()
-        if ready || labToolsReady {
-          notify("Lab tools environment is ready")
-        } else {
-          labToolsError = "Isolated runtime did not become ready in time. Please retry."
-        }
-      } catch {
-        labToolsError = error.localizedDescription
-        await refresh()
-      }
+    let target = toolEnvMachine?.id ?? "macsl-tools"
+    if labToolsReady {
+      notify("Lab tools environment is ready")
+      return
+    }
+    if !labToolsInstalled && target == "macsl-tools" {
+      perform(
+        "macsl-tools",
+        create: ["docker", "2", "2", "24"],
+        stayOnPage: true)
+    } else {
+      perform(target, stayOnPage: true)
     }
   }
   func launchTool(_ tool: LabTool) {
@@ -634,7 +625,8 @@ enum WorkspacePage: Hashable {
   private func perform(
     _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = "",
     desktopEnv: DesktopEnvironment? = nil, guiUser: String = "", guiPass: String = "",
-    llmProvider: String? = nil, llmModel: String = ""
+    llmProvider: String? = nil, llmModel: String = "",
+    stayOnPage: Bool = false
   ) {
     guard busy == nil, !refreshing else { return }
     let machine = machines.first { $0.id == name }
@@ -732,12 +724,13 @@ enum WorkspacePage: Hashable {
             error = "Linux did not report a running machine. Refresh its status or retry."
             return
           }
-          if !minimized || selected == nil || selected == name {
+          if !stayOnPage && (!minimized || selected == nil || selected == name) {
             if let prov = llmProvider {
               let cleanModel = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
               if !cleanModel.isEmpty && prov == "ollama" {
                 let mslEsc = Engine.url.path.replacingOccurrences(of: "'", with: "'\\''")
-                let cmd = "'\(mslEsc)' shell '\(name)' -- ollama run '\(cleanModel)'"
+                let cmd =
+                  "'\(mslEsc)' shell '\(name)' sh -lc \"ollama run '\(cleanModel)'; exec \\${SHELL:-/bin/bash} -l\""
                 openTerminalOnly(name, startupCommand: cmd)
               } else {
                 openTerminalOnly(name)
@@ -747,7 +740,7 @@ enum WorkspacePage: Hashable {
               open(name)
             }
           }
-          notify("\(name) is running")
+          notify(stayOnPage ? "Lab tools sandbox is ready" : "\(name) is running")
         } else {
           notify(
             action == .delete

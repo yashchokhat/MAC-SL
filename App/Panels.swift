@@ -1023,25 +1023,25 @@ struct LabPresetInfo: Identifiable {
       id: "podman-dev", templates: "podman", cpus: 2, ram: 2, disk: 24,
       summary: "Rootless Podman & OCI · port 8080", vmCount: 1, category: "devops"),
     LabPresetInfo(
-      id: "linux-sysadmin", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
+      id: "linux-sysadmin", templates: "debian-13", cpus: 2, ram: 2, disk: 24,
       summary: "Systemd, networking & monitoring", vmCount: 1, category: "devops"),
     LabPresetInfo(
-      id: "devops-ci", templates: "ubuntu-24.04 + docker", cpus: 4, ram: 4, disk: 48,
+      id: "devops-ci", templates: "debian-13 + docker", cpus: 4, ram: 4, disk: 48,
       summary: "CI/CD app + Docker runner VMs", vmCount: 2, category: "devops"),
     LabPresetInfo(
-      id: "web-stack", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
+      id: "web-stack", templates: "debian-13", cpus: 2, ram: 2, disk: 24,
       summary: "Web, API & PostgreSQL Linux stack", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "linux-sec", templates: "debian-13", cpus: 2, ram: 2, disk: 24,
       summary: "Hardening, AppArmor & firewall", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
-      id: "sec-net", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
+      id: "sec-net", templates: "debian-13", cpus: 2, ram: 2, disk: 24,
       summary: "Network defense & packet analysis", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
       id: "sec-forensics", templates: "debian-13", cpus: 2, ram: 4, disk: 32,
       summary: "DFIR, logs & incident forensics", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
-      id: "sec-redblue", templates: "ubuntu-24.04 + alpine-3.25", cpus: 3, ram: 3, disk: 40,
+      id: "sec-redblue", templates: "debian-13", cpus: 3, ram: 3, disk: 40,
       summary: "Sensor + target defensive range", vmCount: 2, category: "cybersec"),
   ]
 }
@@ -1113,8 +1113,8 @@ struct LabWorkspacePage: View {
   }
 
   private static let osTemplates: [(id: String, label: String)] = [
-    ("ubuntu-24.04", "Ubuntu 24.04 LTS"),
-    ("debian-13", "Debian 13"),
+    ("debian-13", "Debian 13 (Recommended · 324 MB Shared Lab OS)"),
+    ("ubuntu-24.04", "Ubuntu 24.04 LTS (577 MB)"),
     ("fedora-45", "Fedora 45"),
     ("archlinux", "Arch Linux"),
     ("alpine-3.25", "Alpine 3.25"),
@@ -1394,7 +1394,32 @@ struct LabWorkspacePage: View {
                   Text(err).font(.caption).foregroundStyle(Color.red)
                 }
               }
-              if !store.labToolsSettingUp {
+              if let job = store.busy, job.name == "macsl-tools" || job.name == store.toolEnvMachine?.id {
+                VStack(spacing: 12) {
+                  Text(job.label)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.neon)
+                  if let dl = job.download {
+                    ProgressView(value: dl.fraction)
+                      .progressViewStyle(.linear)
+                      .tint(Color.neon)
+                      .frame(maxWidth: 380)
+                    Text(dl.summary)
+                      .font(.system(size: 11.5, design: .monospaced))
+                      .foregroundStyle(Color.muted)
+                  }
+                  HStack(spacing: 10) {
+                    Button { store.minimized = false } label: {
+                      Label("Show Full Progress", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .buttonStyle(MainButton())
+                    Button { store.cancelActivity() } label: {
+                      Label("Cancel", systemImage: "xmark")
+                    }
+                    .buttonStyle(QuietButton())
+                  }
+                }
+              } else {
                 HStack(spacing: 10) {
                   Button {
                     store.enableLabTools()

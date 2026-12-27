@@ -1663,6 +1663,7 @@ struct LabToolsView: View {
   @Binding var highlightedToolID: String?
 
   @ViewState private var search = ""
+  @ViewState private var showSandboxLog = false
 
   private var allTools: [LabTool] { LabTool.catalog(for: mode) }
   private var categories: [String] {
@@ -1713,18 +1714,36 @@ struct LabToolsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       // Enable / Download Built-in Sandbox Environment Card (Disabled by default until downloaded)
-      if store.labToolsSettingUp {
-        HStack(spacing: 14) {
+      if let job = store.busy, job.name == "macsl-tools" || job.name == store.toolEnvMachine?.id {
+        HStack(spacing: 12) {
           LoadingSpinner()
-          VStack(alignment: .leading, spacing: 3) {
-            Text(store.labToolsStatus ?? l10n.t("sandbox_preparing"))
+          VStack(alignment: .leading, spacing: 2) {
+            Text(job.label)
               .font(.system(size: 13.5, weight: .semibold))
               .foregroundStyle(.white)
-            Text(l10n.t("sandbox_once_hint"))
-              .font(.caption)
-              .foregroundStyle(Color.muted)
+            if let dl = job.download {
+              Text(dl.summary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color.neon)
+            } else {
+              Text("Step \(job.step + 1) of \(job.stages.count)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color.muted)
+            }
           }
           Spacer()
+          Button {
+            store.minimized = false
+          } label: {
+            Label("Show Progress", systemImage: "arrow.up.left.and.arrow.down.right")
+          }
+          .buttonStyle(QuietButton())
+          Button {
+            store.cancelActivity()
+          } label: {
+            Label("Cancel", systemImage: "xmark")
+          }
+          .buttonStyle(QuietButton())
         }
         .padding(14)
         .glass(12, 0.055)
@@ -1823,7 +1842,7 @@ struct LabToolsView: View {
           }
           .padding(8)
         }
-        .frame(width: 224)
+        .frame(width: 248)
         .frame(maxHeight: .infinity)
         .glass(13, 0.035)
 
