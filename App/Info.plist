@@ -11,7 +11,7 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Yash P. Chokhat. All rights reserved.</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Yash P. Chokhat. Dual-licensed under Apache-2.0 OR MIT.</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <key>NSAppTransportSecurity</key><dict>

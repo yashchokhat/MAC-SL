@@ -596,8 +596,8 @@ struct Preferences: View {
         Text(
           "MAC-SL  "
             + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-              ?? "")
-        ).foregroundStyle(Color.muted)
+              ?? "") + "  ·  Apache-2.0 OR MIT"
+        ).font(.caption).foregroundStyle(Color.muted)
       }
     }.frame(width: 460).padding(27).background(.black).preferredColorScheme(.dark).tint(Color.neon)
       .buttonStyle(.plain)
@@ -728,6 +728,22 @@ struct LabPresetInfo: Identifiable {
   let vmCount: Int
   let category: String
 
+  var title: String {
+    switch id {
+    case "docker-dev": "Docker Engine"
+    case "k3s-dev": "Kubernetes K3s"
+    case "podman-dev": "Rootless Podman"
+    case "linux-sysadmin": "Linux Sysadmin"
+    case "devops-ci": "CI/CD Cluster"
+    case "web-stack": "Web & DB Stack"
+    case "linux-sec": "Hardening Sandbox"
+    case "sec-net": "Network Defense"
+    case "sec-forensics": "DFIR Forensics"
+    case "sec-redblue": "Red/Blue Range"
+    default: id
+    }
+  }
+
   var icon: String {
     switch id {
     case "docker-dev": "shippingbox.fill"
@@ -735,6 +751,7 @@ struct LabPresetInfo: Identifiable {
     case "podman-dev": "cube.box.fill"
     case "linux-sysadmin": "terminal.fill"
     case "devops-ci": "arrow.triangle.2.circlepath.circle.fill"
+    case "web-stack": "square.stack.3d.up.fill"
     case "linux-sec": "lock.shield.fill"
     case "sec-net": "network.badge.shield.half.filled"
     case "sec-forensics": "magnifyingglass.circle.fill"
@@ -746,31 +763,34 @@ struct LabPresetInfo: Identifiable {
   static let fallback: [LabPresetInfo] = [
     LabPresetInfo(
       id: "docker-dev", templates: "docker", cpus: 2, ram: 2, disk: 24,
-      summary: "Docker Engine lab · ports 8080, 3000", vmCount: 1, category: "devops"),
+      summary: "Docker Engine · ports 8080, 3000", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "k3s-dev", templates: "k3s", cpus: 2, ram: 4, disk: 32,
-      summary: "Lightweight Kubernetes K3s lab", vmCount: 1, category: "devops"),
+      summary: "Kubernetes K3s · ports 8080, 6443", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "podman-dev", templates: "podman", cpus: 2, ram: 2, disk: 24,
-      summary: "Rootless Podman & OCI container lab", vmCount: 1, category: "devops"),
+      summary: "Rootless Podman & OCI · port 8080", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "linux-sysadmin", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
-      summary: "Ubuntu 24.04 systemd & networking", vmCount: 1, category: "devops"),
+      summary: "Systemd, networking & monitoring", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "devops-ci", templates: "ubuntu-24.04 + docker", cpus: 4, ram: 4, disk: 48,
-      summary: "Multi-VM Linux app + Docker runner", vmCount: 2, category: "devops"),
+      summary: "CI/CD app + Docker runner VMs", vmCount: 2, category: "devops"),
+    LabPresetInfo(
+      id: "web-stack", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
+      summary: "Web, API & PostgreSQL Linux stack", vmCount: 1, category: "devops"),
     LabPresetInfo(
       id: "linux-sec", templates: "debian-13", cpus: 2, ram: 2, disk: 24,
-      summary: "Debian 13 hardening, AppArmor & firewall", vmCount: 1, category: "cybersec"),
+      summary: "Hardening, AppArmor & firewall", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
       id: "sec-net", templates: "ubuntu-24.04", cpus: 2, ram: 2, disk: 24,
-      summary: "Network defense, firewall & packet lab", vmCount: 1, category: "cybersec"),
+      summary: "Network defense & packet analysis", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
       id: "sec-forensics", templates: "debian-13", cpus: 2, ram: 4, disk: 32,
-      summary: "DFIR, log analysis & incident forensics", vmCount: 1, category: "cybersec"),
+      summary: "DFIR, logs & incident forensics", vmCount: 1, category: "cybersec"),
     LabPresetInfo(
       id: "sec-redblue", templates: "ubuntu-24.04 + alpine-3.25", cpus: 3, ram: 3, disk: 40,
-      summary: "Multi-VM sensor + target defensive range", vmCount: 2, category: "cybersec"),
+      summary: "Sensor + target defensive range", vmCount: 2, category: "cybersec"),
   ]
 }
 
@@ -787,79 +807,18 @@ struct LabPreviewRow: Identifiable {
 
 private enum LabTab: String, CaseIterable {
   case presets = "Presets"
-  case toolkit = "Toolkit"
+  case tools = "Tools"
   case builder = "Builder"
 
   func title(for mode: LabMode) -> String {
     switch (self, mode) {
-    case (.presets, .devops): "Presets & Import"
+    case (.presets, .devops): "DevOps Labs"
     case (.presets, .cybersec): "Security Labs"
-    case (.toolkit, .devops): "Linux Toolkit"
-    case (.toolkit, .cybersec): "Security Audit Toolkit"
+    case (.tools, .devops): "Tools (\(LabTool.devops.count))"
+    case (.tools, .cybersec): "Tools (\(LabTool.cybersec.count))"
     case (.builder, _): "Export & Builder"
     }
   }
-}
-
-private struct LinuxDiagAction: Identifiable {
-  let id: String
-  let label: String
-  let icon: String
-  let cmd: String
-
-  static let devops: [LinuxDiagAction] = [
-    LinuxDiagAction(
-      id: "sys", label: "System & CPU", icon: "cpu",
-      cmd: "uname -a && echo '---' && (lscpu | head -n 12 2>/dev/null || true) && echo '---' && free -h"),
-    LinuxDiagAction(
-      id: "disk", label: "Disk & Mounts", icon: "internaldrive",
-      cmd: "df -h && echo '---' && (lsblk 2>/dev/null || mount | head -n 20)"),
-    LinuxDiagAction(
-      id: "ports", label: "Open Ports", icon: "network",
-      cmd: "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null || echo 'ss/netstat unavailable'"),
-    LinuxDiagAction(
-      id: "systemd", label: "Systemd Services", icon: "gearshape.2",
-      cmd: "systemctl list-units --type=service --state=running --no-pager 2>/dev/null | head -n 25 || rc-status 2>/dev/null || echo 'systemd unavailable'"),
-    LinuxDiagAction(
-      id: "ps", label: "Top Processes", icon: "list.bullet.rectangle",
-      cmd: "ps aux --sort=-%mem 2>/dev/null | head -n 15 || ps aux | head -n 15"),
-    LinuxDiagAction(
-      id: "containers", label: "Containers & K8s", icon: "shippingbox",
-      cmd: "(docker ps 2>/dev/null || podman ps 2>/dev/null || kubectl get nodes 2>/dev/null || echo 'No container runtime running')"),
-    LinuxDiagAction(
-      id: "logs", label: "Kernel & Journal", icon: "doc.text.magnifyingglass",
-      cmd: "journalctl -p err -n 20 --no-pager 2>/dev/null || dmesg | tail -n 20"),
-    LinuxDiagAction(
-      id: "net", label: "Network & DNS", icon: "globe",
-      cmd: "ip -brief addr 2>/dev/null || ifconfig; echo '---'; cat /etc/resolv.conf"),
-  ]
-
-  static let cybersec: [LinuxDiagAction] = [
-    LinuxDiagAction(
-      id: "sockets", label: "Listening Sockets", icon: "dot.radiowaves.left.and.right",
-      cmd: "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null || echo 'ss/netstat unavailable'"),
-    LinuxDiagAction(
-      id: "fw", label: "Firewall Rules", icon: "flame.fill",
-      cmd: "(sudo -n ufw status verbose 2>/dev/null || sudo -n nft list ruleset 2>/dev/null | head -n 30 || sudo -n iptables -L -n 2>/dev/null | head -n 30 || echo 'No active firewall rule output')"),
-    LinuxDiagAction(
-      id: "sshd", label: "SSH Hardening", icon: "key.fill",
-      cmd: "grep -E '^(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication|Port|AllowUsers|X11Forwarding)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null || echo 'Default sshd_config'"),
-    LinuxDiagAction(
-      id: "suid", label: "SUID / SGID", icon: "exclamationmark.shield.fill",
-      cmd: "find /usr/bin /usr/sbin /bin -perm /6000 -type f 2>/dev/null | sort | head -n 30"),
-    LinuxDiagAction(
-      id: "users", label: "Users & Sudoers", icon: "person.badge.shield.checkmark.fill",
-      cmd: "awk -F: '$3==0 || $3>=1000 {print $1\":\"$3\":\"$7}' /etc/passwd; echo '---'; getent group sudo wheel 2>/dev/null || true"),
-    LinuxDiagAction(
-      id: "auth", label: "Auth Logs", icon: "list.clipboard.fill",
-      cmd: "(journalctl -u ssh -u sshd -n 20 --no-pager 2>/dev/null || tail -n 20 /var/log/auth.log 2>/dev/null || echo 'No auth log accessible')"),
-    LinuxDiagAction(
-      id: "mac", label: "AppArmor / MAC", icon: "lock.shield.fill",
-      cmd: "(sudo -n aa-status 2>/dev/null | head -n 20 || getenforce 2>/dev/null || echo 'No MAC module active')"),
-    LinuxDiagAction(
-      id: "sysctl", label: "Sysctl Hardening", icon: "slider.horizontal.3",
-      cmd: "sysctl net.ipv4.ip_forward net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter kernel.randomize_va_space kernel.kptr_restrict 2>/dev/null || true"),
-  ]
 }
 
 struct LabWorkspacePage: View {
@@ -893,14 +852,6 @@ struct LabWorkspacePage: View {
   @ViewState private var builderMsg: String?
   @ViewState private var builderErr = false
 
-  // Toolkit state
-  @ViewState private var toolkitVM = ""
-  @ViewState private var toolkitCmd = ""
-  @ViewState private var toolkitOutput = ""
-  @ViewState private var toolkitLabel = ""
-  @ViewState private var toolkitRunning = false
-  @ViewState private var toolkitFailed = false
-
   private static let builderTemplates: [(id: String, label: String)] = [
     ("ubuntu-24.04", "Ubuntu 24.04 LTS"),
     ("debian-13", "Debian 13"),
@@ -915,14 +866,10 @@ struct LabWorkspacePage: View {
   private var visiblePresets: [LabPresetInfo] {
     presets.filter { $0.category == mode.rawValue }
   }
-  private var diagActions: [LinuxDiagAction] {
-    mode == .cybersec ? LinuxDiagAction.cybersec : LinuxDiagAction.devops
-  }
   private var defaultPresetID: String {
     if let initialPreset, !initialPreset.isEmpty { return initialPreset }
     return mode == .cybersec ? "linux-sec" : "docker-dev"
   }
-  private var runningMachines: [Machine] { store.machines.filter(\.running) }
   private var needsReplace: Bool { rows.contains { $0.action == "UPDATE" } }
   private var tightMemory: Bool {
     guard hostRAM > 0 else { return false }
@@ -1099,80 +1046,57 @@ struct LabWorkspacePage: View {
     }
   }
 
-  func runDiagnostic(label: String, command: String) {
-    guard !toolkitVM.isEmpty, !toolkitRunning else { return }
-    toolkitRunning = true
-    toolkitFailed = false
-    toolkitLabel = label
-    toolkitOutput = ""
-    Task {
-      defer { toolkitRunning = false }
-      do {
-        let out = try await Engine.run(["run", toolkitVM, "--", "sh", "-c", command])
-        toolkitOutput = out.trimmingCharacters(in: .newlines)
-        if toolkitOutput.isEmpty { toolkitOutput = "(No output)" }
-      } catch {
-        toolkitFailed = true
-        toolkitOutput = error.localizedDescription
-      }
-    }
-  }
-
   var body: some View {
     VStack(spacing: 0) {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          // Header
-          HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
-              Text(mode == .cybersec ? l10n.t("cybersec_lab") : l10n.t("devops_labs"))
-                .font(.system(size: 28, weight: .bold))
-              Text(
-                mode == .cybersec
-                  ? "Isolated local Linux security, forensics, firewall & defensive lab sandboxes."
-                  : "Reusable container, Kubernetes, CI/CD & Linux sysadmin labs backed by macsl.json."
-              )
-              .font(.system(size: 13.5))
-              .foregroundStyle(Color.muted)
+          // Header + compact inline telemetry strip
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(mode == .cybersec ? l10n.t("cybersec_lab") : l10n.t("devops_labs"))
+                  .font(.system(size: 28, weight: .bold))
+                Text(
+                  mode == .cybersec
+                    ? "Isolated local Linux security, forensics, firewall & defensive lab sandboxes."
+                    : "Reusable container, Kubernetes, CI/CD & Linux sysadmin labs backed by macsl.json."
+                )
+                .font(.system(size: 13.5))
+                .foregroundStyle(Color.muted)
+              }
+              Spacer()
+              HStack(spacing: 6) {
+                Image(
+                  systemName: mode == .cybersec ? "lock.shield.fill" : "shippingbox.fill"
+                ).foregroundStyle(Color.neon)
+                Text(mode == .cybersec ? "Isolated · Sandbox" : "Reusable · macsl.json")
+              }
+              .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+              .foregroundStyle(.white.opacity(0.84))
+              .padding(.horizontal, 11)
+              .padding(.vertical, 6)
+              .glass(999, 0.05)
             }
-            Spacer()
-            HStack(spacing: 6) {
-              Image(
-                systemName: mode == .cybersec ? "lock.shield.fill" : "shippingbox.fill"
-              ).foregroundStyle(Color.neon)
-              Text(mode == .cybersec ? "Isolated · Local Sandbox" : "Reusable · macsl.json")
-            }
-            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.84))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .glass(999, 0.05)
-          }
 
-          // Host headroom telemetry
-          HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-              Text("HOST RAM").font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.muted)
-              Text(fmtBytes(hostRAM)).font(.subheadline.weight(.semibold)).monospacedDigit()
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(12).glass(11, 0.04)
-            VStack(alignment: .leading, spacing: 3) {
-              Text("ALLOCATED").font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.muted)
-              Text("\(allocRAMGiB) GiB").font(.subheadline.weight(.semibold)).monospacedDigit()
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(12).glass(11, 0.04)
-            VStack(alignment: .leading, spacing: 3) {
-              Text("LIVE USE").font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.muted)
-              Text(liveRSS > 0 ? fmtBytes(liveRSS) : "0 MB").font(.subheadline.weight(.semibold))
-                .foregroundStyle(liveRSS > 0 ? Color.neon : .white).monospacedDigit()
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(12).glass(11, 0.04)
-            VStack(alignment: .leading, spacing: 3) {
-              Text("FREE DISK").font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.muted)
-              Text(ByteCountFormatter.string(fromByteCount: freeDisk, countStyle: .file))
-                .font(.subheadline.weight(.semibold)).monospacedDigit()
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(12).glass(11, 0.04)
+            HStack(spacing: 8) {
+              Label(
+                "\(fmtBytes(hostRAM)) RAM  ·  \(allocRAMGiB) GiB alloc  ·  \(ByteCountFormatter.string(fromByteCount: freeDisk, countStyle: .file)) free",
+                systemImage: "memorychip"
+              )
+              .font(.system(size: 11, weight: .medium, design: .monospaced))
+              .foregroundStyle(Color.muted)
+              if liveRSS > 0 {
+                Text("LIVE \(fmtBytes(liveRSS))")
+                  .font(.system(size: 10, weight: .bold, design: .monospaced))
+                  .foregroundStyle(Color.neon)
+                  .padding(.horizontal, 7).padding(.vertical, 2.5)
+                  .background(Color.neon.opacity(0.14), in: Capsule())
+              }
+              Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .glass(9, 0.03)
           }
 
           // 3-tab switcher
@@ -1199,8 +1123,8 @@ struct LabWorkspacePage: View {
           switch activeTab {
           case .presets:
             presetsTab
-          case .toolkit:
-            toolkitTab
+          case .tools:
+            LabToolsView(store: store, mode: mode)
           case .builder:
             builderTab
           }
@@ -1214,26 +1138,33 @@ struct LabWorkspacePage: View {
       Divider()
 
       // Sticky Footer Bar
+      let hasExistingVM = rows.contains { r in store.machines.contains { $0.id == r.name } }
+      let selectedPreset = presets.first { $0.id == selectedSource }
       HStack(spacing: 12) {
-        Button {
-          let cmd = "source ~/.mac-sl/labs/\(labShortName)/env.sh"
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(cmd, forType: .string)
-          store.notify("Copied lab env.sh command")
-        } label: {
-          Label("Copy env.sh", systemImage: "terminal")
+        if hasExistingVM {
+          Button {
+            let cmd = "source ~/.mac-sl/labs/\(labShortName)/env.sh"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            store.notify("Copied lab env.sh command")
+          } label: {
+            Label("Copy env.sh", systemImage: "terminal")
+          }
+          .buttonStyle(QuietButton())
         }
-        .buttonStyle(QuietButton())
-
-        Text(
-          mode == .cybersec
-            ? "Authorized local sandbox only · ~/.mac-sl/labs/\(labShortName)/"
-            : "Selected: \(labShortName) · host Docker & Kube configs stay untouched"
-        )
-        .font(.system(size: 11.5, design: .monospaced))
-        .foregroundStyle(Color.muted)
-        .lineLimit(1)
-        .truncationMode(.middle)
+        if let selectedPreset {
+          Text(
+            "\(selectedPreset.id)  ·  \(selectedPreset.cpus) vCPU  ·  \(selectedPreset.ram) GiB  ·  \(selectedPreset.disk) GiB"
+          )
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(Color.muted)
+          .lineLimit(1)
+        } else {
+          Text(labShortName)
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundStyle(Color.muted)
+            .lineLimit(1)
+        }
 
         Spacer()
 
@@ -1256,11 +1187,8 @@ struct LabWorkspacePage: View {
     .task(id: mode.rawValue) {
       activeTab = .presets
       if exportVM.isEmpty { exportVM = store.machines.first?.id ?? "" }
-      if toolkitVM.isEmpty { toolkitVM = runningMachines.first?.id ?? "" }
       builderName = mode == .cybersec ? "my-sec-lab" : "my-linux-lab"
       builderTemplate = mode == .cybersec ? "debian-13" : "ubuntu-24.04"
-      toolkitLabel = ""
-      toolkitOutput = ""
       await loadHost()
       await loadPresets()
       await loadPreview(defaultPresetID)
@@ -1317,15 +1245,20 @@ struct LabWorkspacePage: View {
                   .background(
                     (active ? Color.neon : Color.white).opacity(0.12), in: Capsule())
               }
-              Text(preset.id).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+              Text(preset.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
               Text(preset.summary)
                 .font(.caption)
                 .foregroundStyle(Color.muted)
-                .lineLimit(2)
-              Text("\(preset.cpus) vCPU · \(preset.ram) GiB · \(preset.disk) GiB")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(active ? Color.neon.opacity(0.9) : .white.opacity(0.55))
                 .lineLimit(1)
+              HStack {
+                Text(preset.id)
+                  .font(.system(size: 10, design: .monospaced))
+                  .foregroundStyle(.white.opacity(0.45))
+                Spacer()
+                Text("\(preset.cpus)c · \(preset.ram)G · \(preset.disk)G")
+                  .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                  .foregroundStyle(active ? Color.neon.opacity(0.95) : .white.opacity(0.6))
+              }
             }
             .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1510,122 +1443,6 @@ struct LabWorkspacePage: View {
         }
       }
       .padding(15).glass(12, 0.035)
-    }
-  }
-
-  private var toolkitTab: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      if runningMachines.isEmpty {
-        VStack(spacing: 10) {
-          Image(systemName: mode == .cybersec ? "lock.shield.fill" : "terminal.fill")
-            .font(.system(size: 24)).foregroundStyle(Color.neon)
-          Text("No running Linux VMs")
-            .font(.headline)
-          Text(
-            mode == .cybersec
-              ? "Start a Linux sandbox VM first to inspect listening sockets, firewall rules, SSH config, SUID binaries, and auth logs."
-              : "Start a Linux machine first to inspect processes, ports, systemd services, logs, and containers."
-          )
-          .font(.caption).foregroundStyle(Color.muted).multilineTextAlignment(.center)
-          if let first = store.machines.first {
-            Button("Start \(first.id)") {
-              store.launch(first.id)
-            }
-            .buttonStyle(MainButton())
-          }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 44)
-        .glass(12, 0.035)
-      } else {
-        HStack {
-          Cap("Target VM")
-          Picker("Target VM", selection: $toolkitVM) {
-            ForEach(runningMachines) { m in Text("\(m.id) · \(m.distro.name)").tag(m.id) }
-          }
-          .labelsHidden()
-          .frame(width: 240)
-          Spacer()
-          if !toolkitLabel.isEmpty {
-            Text(toolkitFailed ? "ERROR" : "OK")
-              .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-              .foregroundStyle(toolkitFailed ? Color.red : Color.neon)
-              .padding(.horizontal, 7).padding(.vertical, 3)
-              .background((toolkitFailed ? Color.red : Color.neon).opacity(0.14), in: Capsule())
-          }
-        }
-
-        LazyVGrid(
-          columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 4), spacing: 9
-        ) {
-          ForEach(diagActions) { item in
-            Button {
-              runDiagnostic(label: item.label, command: item.cmd)
-            } label: {
-              HStack(spacing: 7) {
-                Image(systemName: item.icon).font(.system(size: 12.5)).foregroundStyle(Color.neon)
-                Text(item.label).font(.system(size: 12, weight: .medium)).lineLimit(1)
-              }
-              .padding(.horizontal, 10)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .frame(height: 38)
-              .glass(10, toolkitLabel == item.label ? 0.11 : 0.04)
-            }
-            .disabled(toolkitRunning)
-          }
-        }
-
-        HStack(spacing: 8) {
-          TextField("Run Linux command on \(toolkitVM)…", text: $toolkitCmd)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12.5, design: .monospaced))
-            .padding(.horizontal, 12).frame(height: 38).glass(10, 0.05)
-            .onSubmit {
-              let c = toolkitCmd.trimmingCharacters(in: .whitespacesAndNewlines)
-              if !c.isEmpty { runDiagnostic(label: "Custom", command: c) }
-            }
-          Button("Run") {
-            let c = toolkitCmd.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !c.isEmpty { runDiagnostic(label: "Custom", command: c) }
-          }
-          .buttonStyle(QuietButton())
-          .disabled(
-            toolkitRunning || toolkitCmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            Text(toolkitLabel.isEmpty ? "Output" : toolkitLabel)
-              .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-              .foregroundStyle(Color.muted)
-            Spacer()
-            if toolkitRunning {
-              ProgressView().controlSize(.small)
-            } else if !toolkitOutput.isEmpty {
-              Button("Copy Output") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(toolkitOutput, forType: .string)
-              }
-              .font(.caption.weight(.medium))
-              .foregroundStyle(Color.neon)
-            }
-          }
-          ScrollView {
-            Text(
-              toolkitOutput.isEmpty
-                ? "Select any tool above or enter a command to inspect \(toolkitVM)."
-                : toolkitOutput
-            )
-            .font(.system(size: 11.5, design: .monospaced))
-            .foregroundStyle(toolkitFailed ? Color.red : .white.opacity(0.9))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          }
-          .frame(height: 230)
-        }
-        .padding(14)
-        .glass(12, 0.045)
-      }
     }
   }
 }

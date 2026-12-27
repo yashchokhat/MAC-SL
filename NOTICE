@@ -1,0 +1,16 @@
+MAC-SL
+Copyright 2026 Yash P. Chokhat
+
+This product includes software developed by Yash P. Chokhat
+(https://github.com/yashchokhat/MAC-SL).
+
+Trademark Notice:
+"MAC-SL" and the MAC-SL logo are trademarks of Yash P. Chokhat.
+Neither the Apache License 2.0 nor the MIT License grants permission
+to use these trade names, trademarks, service marks, or product names
+except as required for reasonable and customary use in describing the
+origin of the Work.
+
+Third-Party Components:
+This distribution bundles Lima (https://lima-vm.io), which is licensed
+under the Apache License, Version 2.0.

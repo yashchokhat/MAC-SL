@@ -98,7 +98,7 @@ struct Sidebar: View {
   @ViewState private var cyberExpanded = false
 
   private static let devopsItems = [
-    "docker-dev", "k3s-dev", "podman-dev", "linux-sysadmin", "devops-ci",
+    "docker-dev", "k3s-dev", "podman-dev", "linux-sysadmin", "devops-ci", "web-stack",
   ]
   private static let cyberItems = [
     "linux-sec", "sec-net", "sec-forensics", "sec-redblue",
@@ -221,9 +221,6 @@ struct Sidebar: View {
                     .font(.system(size: 13, weight: isDevOps ? .semibold : .medium))
                     .lineLimit(1)
                   Spacer(minLength: 0)
-                  Text("⌘L")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(isDevOps ? Color.neon.opacity(0.85) : Color.muted)
                 }
                 .contentShape(Rectangle())
               }
@@ -296,9 +293,6 @@ struct Sidebar: View {
                     .font(.system(size: 13, weight: isCyberSec ? .semibold : .medium))
                     .lineLimit(1)
                   Spacer(minLength: 0)
-                  Text("⇧⌘L")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(isCyberSec ? Color.neon.opacity(0.85) : Color.muted)
                 }
                 .contentShape(Rectangle())
               }
@@ -2118,7 +2112,7 @@ struct Root: View {
       .commands {
         CommandGroup(replacing: .appSettings) {
           Button("Settings…") { store.settings = true }.keyboardShortcut(",").disabled(
-            store.dialog != nil || store.busy != nil || store.sshSheet || store.benchmark)
+            store.dialog != nil || store.busy != nil || store.benchmark)
         }
         CommandMenu("Tabs") {
           ForEach(1...9, id: \.self) { n in
@@ -2127,7 +2121,7 @@ struct Root: View {
             }.keyboardShortcut(KeyEquivalent(Character(String(n))), modifiers: .command)
               .disabled(
                 store.tabs.count < n || store.showTour || store.dialog != nil || store.benchmark
-                  || store.settings || store.sshSheet || (store.busy != nil && !store.minimized))
+                  || store.settings || (store.busy != nil && !store.minimized))
           }
         }
         CommandGroup(after: .newItem) {
@@ -2140,13 +2134,13 @@ struct Root: View {
           }
           .keyboardShortcut("t").disabled(
             (store.active?.remote == nil && store.focused?.running != true)
-              || store.busy?.name == store.selected || store.showTour || store.sshSheet
+              || store.busy?.name == store.selected || store.showTour
               || store.benchmark || store.settings
               || store.dialog != nil)
           Button("Close shell") { if let t = store.active { store.close(t) } }.keyboardShortcut(
             "w", modifiers: [.command, .shift]
           ).disabled(
-            store.active == nil || store.dialog != nil || store.sshSheet || store.showTour
+            store.active == nil || store.dialog != nil || store.showTour
               || store.settings || store.benchmark)
         }
       }

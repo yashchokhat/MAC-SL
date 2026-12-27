@@ -11,6 +11,9 @@ import Foundation
       precondition(byId[headless]?.supportsGUI == false && byId[headless]?.supportedDesktops.isEmpty == true, headless)
     }
     precondition(AppLanguage.allCases.count == 12)
+    precondition(LabTool.cybersec.count >= 50 && LabTool.devops.count >= 40)
+    precondition(Set(LabTool.cybersec.map(\.id)).count == LabTool.cybersec.count)
+    precondition(Set(LabTool.devops.map(\.id)).count == LabTool.devops.count)
     let origLang = L10n.shared.language
     for lang in AppLanguage.allCases {
       L10n.shared.language = lang

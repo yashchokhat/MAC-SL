@@ -273,9 +273,7 @@ enum WorkspacePage: Hashable {
   @Published var editing: Machine?
   @Published var cloning: Machine?
   @Published var sshPreview: Machine?
-  @Published var labsSheet = false
   @Published var defaultMachine: String?
-  @Published var sshSheet = false
   @Published var page: WorkspacePage = .newMachine
   @Published var settings = false
   @Published var benchmark = false

@@ -239,6 +239,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "podman-dev",
     "linux-sysadmin",
     "devops-ci",
+    "web-stack",
     "linux-sec",
     "sec-net",
     "sec-forensics",
@@ -257,7 +258,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "docker-dev" => Some(LabProfile {
             schema_version: 1,
             name: "docker-dev".into(),
-            description: "Docker Engine lab (2 vCPU · 2 GiB RAM · ports 8080, 3000)".into(),
+            description: "Docker Engine · ports 8080, 3000".into(),
             machines: vec![LabMachine {
                 name: "docker-dev".into(),
                 template: "docker".into(),
@@ -272,8 +273,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "k3s-dev" => Some(LabProfile {
             schema_version: 1,
             name: "k3s-dev".into(),
-            description: "Lightweight Kubernetes K3s lab (2 vCPU · 4 GiB RAM · ports 8080, 6443)"
-                .into(),
+            description: "Kubernetes K3s · ports 8080, 6443".into(),
             machines: vec![LabMachine {
                 name: "k3s-dev".into(),
                 template: "k3s".into(),
@@ -288,8 +288,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "podman-dev" => Some(LabProfile {
             schema_version: 1,
             name: "podman-dev".into(),
-            description: "Rootless Podman & OCI container lab (2 vCPU · 2 GiB RAM · port 8080)"
-                .into(),
+            description: "Rootless Podman & OCI · port 8080".into(),
             machines: vec![LabMachine {
                 name: "podman-dev".into(),
                 template: "podman".into(),
@@ -304,7 +303,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "linux-sysadmin" => Some(LabProfile {
             schema_version: 1,
             name: "linux-sysadmin".into(),
-            description: "Ubuntu 24.04 systemd, networking & monitoring lab".into(),
+            description: "Systemd, networking & monitoring".into(),
             machines: vec![LabMachine {
                 name: "linux-sysadmin".into(),
                 template: "ubuntu-24.04".into(),
@@ -319,7 +318,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "devops-ci" => Some(LabProfile {
             schema_version: 1,
             name: "devops-ci".into(),
-            description: "Multi-VM Linux CI/CD app + Docker runner lab".into(),
+            description: "CI/CD app + Docker runner VMs".into(),
             machines: vec![
                 LabMachine {
                     name: "ci-app".into(),
@@ -343,10 +342,25 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
                 },
             ],
         }),
+        "web-stack" => Some(LabProfile {
+            schema_version: 1,
+            name: "web-stack".into(),
+            description: "Web, API & PostgreSQL Linux stack".into(),
+            machines: vec![LabMachine {
+                name: "web-stack".into(),
+                template: "ubuntu-24.04".into(),
+                image_digest: None,
+                cpus: 2,
+                ram: 2,
+                disk: 24,
+                ports: vec![8080, 5432],
+                project_dir: None,
+            }],
+        }),
         "linux-sec" => Some(LabProfile {
             schema_version: 1,
             name: "linux-sec".into(),
-            description: "Debian 13 hardening, AppArmor & firewall sandbox".into(),
+            description: "Hardening, AppArmor & firewall".into(),
             machines: vec![LabMachine {
                 name: "linux-sec".into(),
                 template: "debian-13".into(),
@@ -361,7 +375,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "sec-net" => Some(LabProfile {
             schema_version: 1,
             name: "sec-net".into(),
-            description: "Ubuntu 24.04 network defense, firewall & packet lab".into(),
+            description: "Network defense & packet analysis".into(),
             machines: vec![LabMachine {
                 name: "sec-net".into(),
                 template: "ubuntu-24.04".into(),
@@ -376,7 +390,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "sec-forensics" => Some(LabProfile {
             schema_version: 1,
             name: "sec-forensics".into(),
-            description: "Debian 13 DFIR, log analysis & incident forensics lab".into(),
+            description: "DFIR, logs & incident forensics".into(),
             machines: vec![LabMachine {
                 name: "sec-forensics".into(),
                 template: "debian-13".into(),
@@ -391,7 +405,7 @@ pub fn builtin_preset(id: &str) -> Option<LabProfile> {
         "sec-redblue" => Some(LabProfile {
             schema_version: 1,
             name: "sec-redblue".into(),
-            description: "Multi-VM isolated sensor + target defensive range".into(),
+            description: "Sensor + target defensive range".into(),
             machines: vec![
                 LabMachine {
                     name: "sec-sensor".into(),
@@ -729,7 +743,7 @@ mod tests {
 
     #[test]
     fn all_builtin_presets_are_valid_and_unique() {
-        assert_eq!(BUILTIN_PRESETS.len(), 9);
+        assert_eq!(BUILTIN_PRESETS.len(), 10);
         let mut devops_count = 0;
         let mut cyber_count = 0;
         for id in BUILTIN_PRESETS {
@@ -750,7 +764,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(devops_count, 5);
+        assert_eq!(devops_count, 6);
         assert_eq!(cyber_count, 4);
         let ci = builtin_preset("devops-ci").unwrap();
         assert_eq!(ci.machines.len(), 2);

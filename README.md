@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Swift%205-SwiftUI%20%2B%20AppKit-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="Swift 5" />
   <img src="https://img.shields.io/badge/Rust%20Engine-Zero%20Dependencies-27A9FF?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=0B1320" alt="Rust Zero Dependencies" />
   <img src="https://img.shields.io/badge/Linux%20Templates-49%20ARM64-10B981?style=for-the-badge&amp;logo=linux&amp;logoColor=white&amp;labelColor=0B1320" alt="49 ARM64 Linux Templates" />
-  <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge&amp;labelColor=0B1320" alt="MIT License" />
+  <img src="https://img.shields.io/badge/License-Apache--2.0%20OR%20MIT-F59E0B?style=for-the-badge&amp;labelColor=0B1320" alt="Dual License Apache-2.0 OR MIT" />
 </p>
 
 <p align="center">
@@ -445,7 +445,13 @@ open MAC-SL.app
 
 ## License
 
-MAC-SL is released under the [MIT License](LICENSE). Bundled third-party runtimes retain their own licenses inside `MAC-SL.app/Contents/Resources/runtime/`.
+MAC-SL is **dual-licensed** under your choice of open-source license (**`Apache-2.0 OR MIT`**):
+
+- **[Apache License 2.0](LICENSE-APACHE)** — Includes an explicit **patent grant** with defensive patent-litigation termination (Section 3) and trademark reservation (Section 6).
+- **[MIT License](LICENSE-MIT)** — Permissive copyright license for broad compatibility.
+- **Commercial / Enterprise License** — Available upon request for custom patent terms, OEM distribution, SLA support, or proprietary extensions. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full multi-license, trademark, and patent-filing details.
+
+Bundled third-party runtimes (including Lima under Apache-2.0) retain their own licenses inside `MAC-SL.app/Contents/Resources/runtime/`.
 
 ---
 
