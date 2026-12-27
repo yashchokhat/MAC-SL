@@ -3,6 +3,15 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      live_cycles:
+        description: "Stop/start persistence cycles for live-vm test"
+        required: false
+        default: "3"
+      live_warm_calls:
+        description: "Warm guest command latency samples"
+        required: false
+        default: "20"
 
 permissions:
   contents: read
@@ -64,3 +73,18 @@ jobs:
           persist-credentials: false
       - name: Run isolated test suite
         run: ./Tests/test.sh
+
+  live-vm:
+    name: Real-guest Apple VZ lifecycle & baseline
+    runs-on: macos-26
+    needs: [rust-checks, swift-and-hypervisor]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run live-vm test (skips cleanly if VZ hardware is unavailable)
+        env:
+          LIVE_CYCLES: ${{ inputs.live_cycles || '3' }}
+          LIVE_WARM_CALLS: ${{ inputs.live_warm_calls || '20' }}
+        run: ./Tests/live-vm.sh

@@ -1,4 +1,29 @@
+import AppKit
 import SwiftUI
+
+enum BenchSuite: String, CaseIterable, Identifiable {
+  case catalog = "Catalog"
+  case list = "VM List"
+  case host = "Telemetry"
+  case hypervisor = "Hypervisor"
+  var id: String { rawValue }
+  var args: [String] {
+    switch self {
+    case .catalog: ["catalog"]
+    case .list: ["list"]
+    case .host: ["host-resources"]
+    case .hypervisor: ["vz-check"]
+    }
+  }
+  var detail: String {
+    switch self {
+    case .catalog: "Rust CLI launch & 49-template catalog read"
+    case .list: "<1 ms VM state & PID reconciliation"
+    case .host: "XNU RAM & APFS free-disk probe"
+    case .hypervisor: "Apple Virtualization.framework capability check"
+    }
+  }
+}
 
 struct BenchSample {
   let times: [Double]
@@ -8,14 +33,16 @@ struct BenchSample {
     return (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
   }
   var p95: Double { times.sorted()[Int(ceil(Double(times.count) * 0.95)) - 1] }
-  static func collect() async throws -> BenchSample {
+  static func collect(args: [String] = ["catalog"], count: Int = 8) async throws -> BenchSample {
     var latencies = [Double]()
-    for _ in 0..<8 {
+    for _ in 0..<count {
       try Task.checkCancellation()
       let start = DispatchTime.now().uptimeNanoseconds
-      let output = try await Engine.run(["catalog"])
+      let output = try await Engine.run(args)
       let elapsed = DispatchTime.now().uptimeNanoseconds - start
-      guard !output.isEmpty, elapsed > 0 else { throw CocoaError(.fileReadUnknown) }
+      guard elapsed > 0, (args == ["list"] || !output.isEmpty) else {
+        throw CocoaError(.fileReadUnknown)
+      }
       latencies.append(Double(elapsed) / 1_000_000)
     }
     return BenchSample(times: latencies)
@@ -37,17 +64,17 @@ private struct SpeedDial: View {
         Capsule().fill(.white.opacity(i % 5 == 0 ? 0.68 : 0.21)).frame(
           width: i % 5 == 0 ? 2 : 1, height: i % 5 == 0 ? 12 : 6
         )
-        .offset(y: -103).rotationEffect(.degrees(90 + Double(i) * 6.75))
+        .offset(y: -96).rotationEffect(.degrees(90 + Double(i) * 6.75))
       }
-      Circle().fill(Color.white).frame(width: 9, height: 9).offset(x: 128).rotationEffect(
+      Circle().fill(Color.white).frame(width: 9, height: 9).offset(x: 120).rotationEffect(
         .degrees(270 * fraction))
-    }.frame(width: 256, height: 256).rotationEffect(.degrees(135))
+    }.frame(width: 240, height: 240).rotationEffect(.degrees(135))
       .overlay {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
           Text(value.map { String(format: "%.0f", $0) } ?? "—").font(
-            .system(size: 51, weight: .semibold, design: .rounded)
+            .system(size: 48, weight: .semibold, design: .rounded)
           ).monospacedDigit().contentTransition(.numericText())
-          Text("calls / second").font(.system(size: 14, weight: .medium)).foregroundStyle(
+          Text("calls / second").font(.system(size: 13, weight: .medium)).foregroundStyle(
             Color.muted)
         }
       }
@@ -56,8 +83,8 @@ private struct SpeedDial: View {
           Text("0")
           Spacer()
           Text(String(Int(limit)))
-        }.font(.caption.monospacedDigit()).foregroundStyle(Color.muted).frame(width: 200).padding(
-          .bottom, 9)
+        }.font(.caption.monospacedDigit()).foregroundStyle(Color.muted).frame(width: 190).padding(
+          .bottom, 8)
       }.accessibilityElement(children: .combine)
   }
 }
@@ -65,10 +92,19 @@ private struct SpeedDial: View {
 struct BenchmarkPanel: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduce
+  @ViewState private var selectedSuite: BenchSuite? = nil  // nil = All suites
   @ViewState private var samples = [BenchSample]()
+  @ViewState private var suiteResults = [BenchSuite: BenchSample]()
   @ViewState private var running = false
   @ViewState private var failed = false
-  private let batches = 24
+  @ViewState private var copied = false
+
+  private var activeSuites: [BenchSuite] {
+    selectedSuite.map { [$0] } ?? BenchSuite.allCases
+  }
+  private var totalBatches: Int {
+    activeSuites.count * (selectedSuite == nil ? 4 : 16)
+  }
   var peak: Double { samples.map(\.speed).max() ?? 0 }
   var limit: Double { max(50, ceil(peak / 50) * 50) }
   var aggregate: BenchSample? {
@@ -80,16 +116,27 @@ struct BenchmarkPanel: View {
       ? "Live"
       : failed
         ? "Interrupted"
-        : samples.count == batches ? "Complete" : samples.isEmpty ? "Ready" : "Stopped"
+        : samples.count == totalBatches && totalBatches > 0
+          ? "Complete" : samples.isEmpty ? "Ready" : "Stopped"
   }
+
   func measure() async {
     guard running else { return }
+    let suites = activeSuites
+    let perSuite = selectedSuite == nil ? 4 : 16
     do {
-      for i in 0..<batches {
-        let next = try await BenchSample.collect()
-        try Task.checkCancellation()
-        withAnimation(motion) { samples.append(next) }
-        if i < batches - 1 { try await Task.sleep(for: .milliseconds(340)) }
+      for suite in suites {
+        var suiteTimes = [Double]()
+        for b in 0..<perSuite {
+          let next = try await BenchSample.collect(args: suite.args, count: 6)
+          try Task.checkCancellation()
+          suiteTimes.append(contentsOf: next.times)
+          withAnimation(motion) {
+            samples.append(next)
+            suiteResults[suite] = BenchSample(times: suiteTimes)
+          }
+          if b < perSuite - 1 { try await Task.sleep(for: .milliseconds(160)) }
+        }
       }
     } catch {
       if Task.isCancelled { return }
@@ -97,15 +144,37 @@ struct BenchmarkPanel: View {
     }
     running = false
   }
+
+  func copyReport() {
+    var lines = ["MAC-SL Benchmark Report"]
+    if let agg = aggregate {
+      lines.append(
+        String(
+          format: "Overall: %.0f calls/s | median %.2f ms | p95 %.2f ms",
+          agg.speed, agg.median, agg.p95))
+    }
+    for suite in BenchSuite.allCases {
+      if let res = suiteResults[suite] {
+        lines.append(
+          String(
+            format: "- %@: %.0f calls/s | median %.2f ms | p95 %.2f ms",
+            suite.rawValue, res.speed, res.median, res.p95))
+      }
+    }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+    copied = true
+  }
+
   func metric(_ name: String, _ value: Double?, _ unit: String, _ icon: String) -> some View {
     HStack(spacing: 12) {
       Image(systemName: icon).foregroundStyle(Color.neon).frame(width: 34, height: 34).glass(
         10, 0.05)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(name).foregroundStyle(Color.muted)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(name).font(.caption).foregroundStyle(Color.muted)
         HStack(alignment: .firstTextBaseline, spacing: 5) {
           Text(value.map { String(format: unit == "ms" ? "%.2f" : "%.0f", $0) } ?? "—").font(
-            .system(size: 24, weight: .semibold, design: .rounded)
+            .system(size: 22, weight: .semibold, design: .rounded)
           ).monospacedDigit().contentTransition(.numericText())
           Text(unit).foregroundStyle(Color.muted).font(.caption)
         }
@@ -113,72 +182,138 @@ struct BenchmarkPanel: View {
       Spacer()
     }
   }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 17) {
+    VStack(alignment: .leading, spacing: 16) {
       HStack {
-        VStack(alignment: .leading, spacing: 6) {
-          Cap("This Mac")
-          Text("Engine performance").font(.system(size: 24, weight: .bold))
+        VStack(alignment: .leading, spacing: 4) {
+          Cap("Apple Silicon Benchmarks")
+          Text("Engine & Virtualization").font(.system(size: 24, weight: .bold))
         }
         Spacer()
         HStack(spacing: 7) {
           Circle().fill(running ? Color.neon : Color.muted).frame(width: 7, height: 7)
-          Text(status)
-        }.padding(.horizontal, 13).frame(height: 31).glass(16, 0.055)
+          Text(status).font(.system(size: 12, weight: .medium))
+        }.padding(.horizontal, 13).frame(height: 30).glass(15, 0.055)
         Button {
           dismiss()
         } label: {
           Image(systemName: "xmark").frame(width: 30, height: 30).glass(15)
-        }.keyboardShortcut(.cancelAction).accessibilityLabel("Close")
+        }.keyboardShortcut(.cancelAction).accessibilityLabel("Close benchmark")
       }
-      HStack(spacing: 32) {
+
+      // Suite selector
+      HStack(spacing: 6) {
+        Button("All Suites") {
+          selectedSuite = nil
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(selectedSuite == nil ? Color.ink : Color.muted)
+        .padding(.horizontal, 11).frame(height: 28)
+        .background(selectedSuite == nil ? Color.neon : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        ForEach(BenchSuite.allCases) { suite in
+          let active = selectedSuite == suite
+          Button(suite.rawValue) {
+            selectedSuite = suite
+          }
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(active ? Color.ink : Color.muted)
+          .padding(.horizontal, 11).frame(height: 28)
+          .background(active ? Color.neon : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        }
+      }
+      .padding(3)
+      .glass(10, 0.05)
+      .disabled(running)
+
+      HStack(spacing: 26) {
         SpeedDial(value: running ? samples.last?.speed : aggregate?.speed, limit: limit)
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
           metric("Median latency", aggregate?.median, "ms", "timer")
           Divider()
           metric("95th percentile", aggregate?.p95, "ms", "waveform.path.ecg")
           Divider()
           metric("Peak speed", samples.isEmpty ? nil : peak, "calls/s", "bolt.fill")
-        }.padding(18).frame(width: 224).glass(18, 0.045)
-      }.frame(maxWidth: .infinity).padding(.top, 4)
-      VStack(spacing: 9) {
-        HStack {
-          Text("Speed history").fontWeight(.medium)
-          Spacer()
-          Text("\(samples.count * 8) / \(batches * 8) calls").monospacedDigit().foregroundStyle(
-            Color.muted)
-        }
-        HStack(alignment: .bottom, spacing: 5) {
-          ForEach(0..<batches, id: \.self) { i in
-            Capsule().fill(i < samples.count ? Color.neon.opacity(0.84) : Color.white.opacity(0.14))
-              .frame(height: i < samples.count ? max(4, 40 * samples[i].speed / limit) : 4)
+        }.padding(16).frame(width: 224).glass(16, 0.045)
+      }.frame(maxWidth: .infinity)
+
+      // Per-suite breakdown table
+      VStack(spacing: 7) {
+        ForEach(activeSuites) { suite in
+          let res = suiteResults[suite]
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(suite.rawValue).font(.system(size: 12.5, weight: .semibold))
+              Text(suite.detail).font(.caption2).foregroundStyle(Color.muted)
+            }
+            Spacer()
+            if let res {
+              Text(String(format: "%.0f/s", res.speed))
+                .foregroundStyle(Color.neon)
+              Text(String(format: "med %.2f ms", res.median))
+                .foregroundStyle(.white)
+              Text(String(format: "p95 %.2f ms", res.p95))
+                .foregroundStyle(Color.muted)
+            } else {
+              Text("—").foregroundStyle(Color.muted)
+            }
           }
-        }.frame(height: 40, alignment: .bottom)
-      }.padding(15).glass(14, 0.035)
-      HStack(spacing: 18) {
-        Text(
-          failed
-            ? "The local engine couldn’t load the catalog. Check the app installation and retry."
-            : "Times each Rust engine launch and catalog read on macOS. Lower latency is better. No VM or network needed."
-        )
-        .font(.system(size: 13)).foregroundStyle(Color.muted).lineSpacing(2).fixedSize(
-          horizontal: false, vertical: true)
-        Spacer(minLength: 0)
+          .font(.system(size: 11.5, design: .monospaced))
+          .padding(.horizontal, 12).padding(.vertical, 8)
+          .glass(9, 0.038)
+        }
+      }
+
+      VStack(spacing: 8) {
+        HStack {
+          Text("Speed history").font(.system(size: 12, weight: .medium))
+          Spacer()
+          Text("\(samples.count * 6) / \(totalBatches * 6) calls").font(.caption).monospacedDigit()
+            .foregroundStyle(Color.muted)
+        }
+        HStack(alignment: .bottom, spacing: 4) {
+          ForEach(0..<totalBatches, id: \.self) { i in
+            Capsule().fill(i < samples.count ? Color.neon.opacity(0.84) : Color.white.opacity(0.14))
+              .frame(height: i < samples.count ? max(4, 34 * samples[i].speed / limit) : 4)
+          }
+        }.frame(height: 34, alignment: .bottom)
+      }.padding(13).glass(12, 0.035)
+
+      HStack(spacing: 12) {
+        if !suiteResults.isEmpty {
+          Button {
+            copyReport()
+          } label: {
+            Label(copied ? "Copied" : "Copy Report", systemImage: copied ? "checkmark" : "doc.on.doc")
+          }
+          .buttonStyle(QuietButton())
+        }
+        if failed {
+          Text("A benchmark suite failed. Verify app bundle & retry.")
+            .font(.caption).foregroundStyle(Color.red)
+        }
+        Spacer()
         Button {
           if !running {
             samples = []
+            suiteResults = [:]
             failed = false
+            copied = false
           }
           running.toggle()
         } label: {
           Label(
-            running ? "Stop test" : samples.isEmpty ? "Run test" : "Run again",
+            running ? "Stop test" : samples.isEmpty ? "Run benchmark" : "Run again",
             systemImage: running ? "stop.fill" : "play.fill")
         }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction)
       }
-    }.padding(26).frame(width: 616).background(Color.black).preferredColorScheme(.dark).buttonStyle(
-      .plain
-    ).tint(Color.neon)
-      .task(id: running) { await measure() }
+    }
+    .padding(26)
+    .frame(width: 640)
+    .background(Color.black)
+    .preferredColorScheme(.dark)
+    .buttonStyle(.plain)
+    .tint(Color.neon)
+    .task(id: running) { await measure() }
   }
 }

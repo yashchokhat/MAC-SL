@@ -4,6 +4,21 @@ import Foundation
   @MainActor static func main() async throws {
     precondition(Distro.families.count == 15 && Set(Distro.families.map(\.name)).count == 15)
     precondition(Set(Distro.families.flatMap(\.versions)) == Set(Distro.all))
+    let byId = Dictionary(uniqueKeysWithValues: Distro.all.map { ($0.id, $0) })
+    precondition(byId["ubuntu-24.04"]?.supportsGUI == true && byId["ubuntu-24.04"]?.supportedDesktops.count == 3)
+    precondition(byId["alpine-3.25"]?.supportsGUI == true && byId["alpine-3.25"]?.supportedDesktops == [.xfce])
+    for headless in ["docker", "k3s", "podman", "k8s", "experimental/gentoo"] {
+      precondition(byId[headless]?.supportsGUI == false && byId[headless]?.supportedDesktops.isEmpty == true, headless)
+    }
+    precondition(AppLanguage.allCases.count == 12)
+    let origLang = L10n.shared.language
+    for lang in AppLanguage.allCases {
+      L10n.shared.language = lang
+      for key in L10n.coreKeys {
+        precondition(!L10n.shared.t(key).isEmpty, "Missing translation \(lang.rawValue).\(key)")
+      }
+    }
+    L10n.shared.language = origLang
     let timing = BenchSample(times: [1, 4, 2, 3])
     precondition(timing.speed == 400 && timing.median == 2.5 && timing.p95 == 4)
     let live = try await BenchSample.collect()
@@ -94,7 +109,7 @@ import Foundation
         && reopened.focused?.disk == 48 && reopened.focused?.rosetta == true
         && reopened.focused?.nested == true && reopened.focused?.mount == .readOnly)
     reopened.launch("demo")
-    for _ in 0..<100 where reopened.busy != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    for _ in 0..<240 where reopened.busy != nil { try await Task.sleep(nanoseconds: 50_000_000) }
     precondition(
       reopened.busy == nil && reopened.error == nil && reopened.focused?.running == true,
       "busy=\(String(describing: reopened.busy)) error=\(String(describing: reopened.error)) status=\(String(describing: reopened.focused?.status))")

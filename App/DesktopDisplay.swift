@@ -22,6 +22,7 @@ private let hideNoVNCChromeScript = #"""
     #noVNC_status,
     #noVNC_transition,
     #noVNC_fallback_error,
+    #noVNC_credentials_dlg,
     .noVNC_status_bar {
       display: none !important;
       visibility: hidden !important;
@@ -77,12 +78,27 @@ private let hideNoVNCChromeScript = #"""
     }
   };
 
-  setInterval(function() {
-    const btn = document.getElementById('noVNC_connect_button');
-    if (btn && btn.offsetParent !== null) {
-      btn.click();
-    }
-  }, 1500);
+  window.__macslApplyCredential = function(pw) {
+    if (!pw) return;
+    let tries = 0;
+    const timer = setInterval(function() {
+      tries += 1;
+      const input = document.getElementById('noVNC_password_input');
+      const btn = document.getElementById('noVNC_password_button')
+        || document.getElementById('noVNC_credentials_button');
+      if (input && btn) {
+        input.value = pw;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        btn.click();
+        input.value = '';
+        pw = '';
+        clearInterval(timer);
+      } else if (tries > 40) {
+        pw = '';
+        clearInterval(timer);
+      }
+    }, 150);
+  };
 })();
 """#
 
@@ -119,12 +135,123 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
   }
 }
 
+/// Manages an authenticated loopback SSH tunnel and ephemeral per-session VNC credential.
+/// Credentials stay in memory only — never written to URLs, command arguments, or logs.
+@MainActor final class DesktopTunnel: ObservableObject {
+  @Published var localPort: Int?
+  @Published var errorMessage: String?
+  @Published var connecting = false
+
+  private var process: Process?
+  private var stdinPipe: Pipe?
+  private var sessionPassword: String = ""
+  private var currentVM: String?
+
+  func consumeCredential() -> String {
+    let pw = sessionPassword
+    sessionPassword = ""
+    return pw
+  }
+
+  func start(vmID: String) {
+    if currentVM == vmID, localPort != nil, process?.isRunning == true {
+      return
+    }
+    stop()
+    currentVM = vmID
+    connecting = true
+    errorMessage = nil
+
+    let task = Process()
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    let inPipe = Pipe()
+    task.executableURL = Engine.url
+    task.arguments = ["desktop-session", vmID]
+    task.standardOutput = outPipe
+    task.standardError = errPipe
+    task.standardInput = inPipe
+    process = task
+    stdinPipe = inPipe
+
+    do {
+      try task.run()
+    } catch {
+      connecting = false
+      errorMessage = "Could not start private desktop tunnel."
+      return
+    }
+
+    Task.detached(priority: .userInitiated) { [weak self] in
+      var buf = Data()
+      while true {
+        let chunk = outPipe.fileHandleForReading.availableData
+        if chunk.isEmpty { break }
+        buf.append(chunk)
+        if let nl = buf.firstIndex(of: 10) {
+          let line = String(decoding: buf[..<nl], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          if line.hasPrefix("SESSION\t") {
+            let parts = line.split(separator: "\t")
+            if parts.count == 3, let port = Int(parts[1]) {
+              let pw = String(parts[2])
+              await MainActor.run { [weak self] in
+                guard let self, self.process === task else { return }
+                self.sessionPassword = pw
+                self.localPort = port
+                self.connecting = false
+                self.errorMessage = nil
+              }
+              return
+            }
+          }
+          break
+        }
+      }
+      let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+      let errText = String(decoding: errData, as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      await MainActor.run { [weak self] in
+        guard let self, self.process === task else { return }
+        self.connecting = false
+        self.localPort = nil
+        self.sessionPassword = ""
+        self.errorMessage = errText.isEmpty
+          ? "Private desktop session closed. Click Retry or Repair Desktop."
+          : String(errText.suffix(220))
+      }
+    }
+  }
+
+  func stop() {
+    sessionPassword = ""
+    localPort = nil
+    connecting = false
+    currentVM = nil
+    if let inPipe = stdinPipe {
+      try? inPipe.fileHandleForWriting.close()
+      stdinPipe = nil
+    }
+    if let task = process {
+      process = nil
+      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.5) {
+        if task.isRunning { task.terminate() }
+      }
+    }
+  }
+
+  deinit {
+    try? stdinPipe?.fileHandleForWriting.close()
+  }
+}
+
 struct DesktopWebView: NSViewRepresentable {
   let vmID: String
   let url: URL
   let reloadToken: Int
   let snapshotToken: Int
   let keyCommand: (id: Int, combo: String)?
+  let credentialProvider: () -> String
   let onDisconnect: () -> Void
   let onToast: (String) -> Void
 
@@ -138,12 +265,28 @@ struct DesktopWebView: NSViewRepresentable {
     var lastSnapshot = 0
     var lastKeyID = 0
     var lastURL: URL?
+    let credentialProvider: () -> String
     let onDisconnect: () -> Void
     let onToast: (String) -> Void
 
-    init(onDisconnect: @escaping () -> Void, onToast: @escaping (String) -> Void) {
+    init(
+      credentialProvider: @escaping () -> String,
+      onDisconnect: @escaping () -> Void,
+      onToast: @escaping (String) -> Void
+    ) {
+      self.credentialProvider = credentialProvider
       self.onDisconnect = onDisconnect
       self.onToast = onToast
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      let pw = credentialProvider()
+      guard !pw.isEmpty else { return }
+      let escaped = pw
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "'", with: "\\'")
+      webView.evaluateJavaScript(
+        "window.__macslApplyCredential && window.__macslApplyCredential('\(escaped)')")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -163,7 +306,10 @@ struct DesktopWebView: NSViewRepresentable {
   }
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(onDisconnect: onDisconnect, onToast: onToast)
+    Coordinator(
+      credentialProvider: credentialProvider,
+      onDisconnect: onDisconnect,
+      onToast: onToast)
   }
 
   func makeNSView(context: Context) -> WKWebView {
@@ -217,7 +363,7 @@ struct LinuxDisplayPane: View {
   var onReattach: (() -> Void)? = nil
 
   @Environment(\.openWindow) private var openWindow
-  @ViewState private var ready = false
+  @StateObject private var tunnel = DesktopTunnel()
   @ViewState private var installing = false
   @ViewState private var statusMessage: String?
   @ViewState private var reloadToken = 0
@@ -225,20 +371,21 @@ struct LinuxDisplayPane: View {
   @ViewState private var keySeq = 0
   @ViewState private var keyCommand: (id: Int, combo: String)?
   @ViewState private var scaleMode: DisplayScaleMode = .autoFit
-  @ViewState private var entryPath = "/vnc.html"
   @ViewState private var isWindowFullScreen = false
   @ViewState private var hudVisible = true
   @ViewState private var toast: String?
 
-  var port: Int { vm.guiPort > 0 ? vm.guiPort : 6080 }
-  var displayURL: URL {
-    URL(
+  var ready: Bool { tunnel.localPort != nil }
+  var displayURL: URL? {
+    guard let port = tunnel.localPort else { return nil }
+    // Zero credentials in URL — auth is injected strictly in memory over the private SSH tunnel.
+    return URL(
       string:
-        "http://127.0.0.1:\(port)\(entryPath)?autoconnect=true&resize=\(scaleMode.rawValue)&reconnect=true&reconnect_delay=1000&quality=9&compression=0&show_dot=false"
-    )!
+        "http://127.0.0.1:\(port)/vnc.html?autoconnect=true&resize=\(scaleMode.rawValue)&reconnect=false&quality=9&compression=0&show_dot=false"
+    )
   }
 
-  private var isBusyHere: Bool { installing || store.busy?.name == vm.id }
+  private var isBusyHere: Bool { installing || tunnel.connecting || store.busy?.name == vm.id }
   private var isDetachedElsewhere: Bool {
     !isDetachedWindow && store.detachedVMs.contains(vm.id)
   }
@@ -260,44 +407,29 @@ struct LinuxDisplayPane: View {
     }
   }
 
-  private static let probeSession: URLSession = {
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 1.5
-    config.timeoutIntervalForResource = 1.5
-    return URLSession(configuration: config)
-  }()
-
-  func probe() async {
-    let candidates = ["/vnc.html", "/vnc_lite.html", "/"]
-    for path in candidates {
-      guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { continue }
-      var req = URLRequest(url: url, timeoutInterval: 1.5)
-      req.httpMethod = "HEAD"
-      do {
-        let (_, resp) = try await Self.probeSession.data(for: req)
-        if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-          let wasReady = ready
-          entryPath = path
-          ready = true
-          if !wasReady { reloadToken += 1 }
-          return
-        }
-      } catch {}
-    }
-    ready = false
+  func reconnect() {
+    tunnel.stop()
+    tunnel.start(vmID: vm.id)
+    reloadToken += 1
   }
 
-  func installDesktop() {
+  func installDesktop(repair: Bool = false) {
     guard !installing else { return }
     installing = true
-    statusMessage = "Installing \(vm.desktopEnv.label) inside “\(vm.id)”…"
+    tunnel.stop()
+    statusMessage = repair
+      ? "Securing & repairing private desktop inside “\(vm.id)”…"
+      : "Installing \(vm.desktopEnv.label) inside “\(vm.id)”…"
     Task {
       do {
-        _ = try await Engine.run(["desktop-setup", vm.id, vm.desktopEnv.rawValue]) { line in
+        let args = repair
+          ? ["desktop-repair", vm.id]
+          : ["desktop-setup", vm.id, vm.desktopEnv.rawValue]
+        _ = try await Engine.run(args) { line in
           statusMessage = String(line.suffix(120))
         }
         statusMessage = nil
-        await probe()
+        tunnel.start(vmID: vm.id)
         reloadToken += 1
       } catch {
         statusMessage = error.localizedDescription
@@ -342,6 +474,10 @@ struct LinuxDisplayPane: View {
         Text(vm.id)
           .font(.system(size: 11.5, weight: .semibold))
           .lineLimit(1)
+        Image(systemName: "lock.fill")
+          .font(.system(size: 9.5))
+          .foregroundStyle(Color.neon)
+          .help("Private SSH-tunneled session with ephemeral VncAuth credential")
         Text(vm.desktopEnv.label)
           .font(.system(size: 10, design: .monospaced))
           .foregroundStyle(Color.muted)
@@ -387,15 +523,15 @@ struct LinuxDisplayPane: View {
       .help("Send Linux key combination")
 
       Button {
-        reloadToken += 1
-        showToast("Reconnecting display…")
+        reconnect()
+        showToast("Reconnecting private session…")
       } label: {
         Image(systemName: "arrow.clockwise")
           .font(.system(size: 11.5, weight: .semibold))
           .frame(width: 26, height: 26)
           .glass(7, 0.09)
       }
-      .help("Reconnect desktop display")
+      .help("Reconnect private desktop session")
 
       if isDetachedWindow {
         Button {
@@ -435,7 +571,8 @@ struct LinuxDisplayPane: View {
       }
       .keyboardShortcut(
         (isDetachedWindow ? isWindowFullScreen : store.desktopFullScreen) ? .escape : .init("f"),
-        modifiers: (isDetachedWindow ? isWindowFullScreen : store.desktopFullScreen) ? [] : [.command, .control]
+        modifiers: (isDetachedWindow ? isWindowFullScreen : store.desktopFullScreen)
+          ? [] : [.command, .control]
       )
     }
     .padding(.horizontal, 8).padding(.vertical, 6)
@@ -458,7 +595,7 @@ struct LinuxDisplayPane: View {
           VStack(spacing: 6) {
             Text("Desktop Detached")
               .font(.title2.bold())
-            Text("“\(vm.id)” is running in its own full-resolution window for the best experience.")
+            Text("“\(vm.id)” is running in its own private, full-resolution window.")
               .font(.system(size: 13))
               .foregroundStyle(Color.muted)
               .multilineTextAlignment(.center)
@@ -497,15 +634,16 @@ struct LinuxDisplayPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 15))
         .glass(15, 0.025)
-      } else if ready {
+      } else if let url = displayURL, ready {
         DesktopWebView(
           vmID: vm.id,
-          url: displayURL,
+          url: url,
           reloadToken: reloadToken,
           snapshotToken: snapshotToken,
           keyCommand: keyCommand,
+          credentialProvider: { tunnel.consumeCredential() },
           onDisconnect: {
-            Task { @MainActor in ready = false }
+            Task { @MainActor in tunnel.stop() }
           },
           onToast: { msg in
             showToast(msg)
@@ -520,42 +658,45 @@ struct LinuxDisplayPane: View {
             Circle()
               .fill(Color.neon.opacity(0.12))
               .frame(width: 72, height: 72)
-            Image(systemName: isBusyHere ? "desktopcomputer" : "macwindow")
+            Image(systemName: isBusyHere ? "lock.shield.fill" : "macwindow")
               .font(.system(size: 30, weight: .semibold))
               .foregroundStyle(Color.neon)
           }
           VStack(spacing: 6) {
-            Text(isBusyHere ? "Setting up Linux Desktop…" : "Linux GUI Display")
+            Text(isBusyHere ? "Opening Private Desktop…" : "Private Linux GUI Display")
               .font(.title2.bold())
             Text(
               statusMessage
+                ?? tunnel.errorMessage
                 ?? (store.busy?.name == vm.id
                   ? (store.busy?.lines.last ?? store.busy?.label) : nil)
-                ?? "Launch \(vm.desktopEnv.label) inside “\(vm.id)” — or switch to Terminal anytime."
+                ?? "Connects over an authenticated SSH tunnel with ephemeral credentials — never exposed on the LAN."
             )
             .font(.system(size: 13))
             .foregroundStyle(Color.muted)
             .multilineTextAlignment(.center)
-            .frame(maxWidth: 440)
+            .frame(maxWidth: 460)
           }
           if isBusyHere {
-            ProgressView()
-              .progressViewStyle(.circular)
-              .controlSize(.regular)
+            LoadingSpinner()
           } else {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
               Button {
-                installDesktop()
+                installDesktop(repair: false)
               } label: {
-                Label("Install & Start Desktop", systemImage: "play.fill")
+                Label("Install & Start", systemImage: "play.fill")
               }
               .buttonStyle(MainButton())
 
               Button {
-                Task {
-                  await probe()
-                  reloadToken += 1
-                }
+                installDesktop(repair: true)
+              } label: {
+                Label("Repair", systemImage: "wrench.and.screwdriver")
+              }
+              .buttonStyle(QuietButton())
+
+              Button {
+                reconnect()
               } label: {
                 Label("Retry", systemImage: "arrow.clockwise")
               }
@@ -579,7 +720,6 @@ struct LinuxDisplayPane: View {
         .glass(15, 0.025)
       }
 
-      // Floating toolbar: always compact in Full Screen & Detached modes (auto-hides gracefully)
       if (isDetachedWindow || store.desktopFullScreen) && ready {
         controlsBar
           .padding(.top, 12)
@@ -591,6 +731,12 @@ struct LinuxDisplayPane: View {
         HStack {
           Spacer()
           HStack(spacing: 5) {
+            Image(systemName: "lock.fill")
+              .font(.system(size: 10))
+              .foregroundStyle(Color.neon)
+              .padding(.horizontal, 4)
+              .help("Private SSH tunnel · ephemeral VncAuth")
+
             Button {
               scaleMode = scaleMode == .autoFit ? .fitWindow : .autoFit
               reloadToken += 1
@@ -627,14 +773,14 @@ struct LinuxDisplayPane: View {
             .help("Send Linux key combination")
 
             Button {
-              reloadToken += 1
+              reconnect()
             } label: {
               Image(systemName: "arrow.clockwise")
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 24, height: 24)
                 .glass(6, 0.12)
             }
-            .help("Reconnect desktop display")
+            .help("Reconnect private session")
           }
           .padding(5)
           .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 9))
@@ -675,11 +821,19 @@ struct LinuxDisplayPane: View {
       isWindowFullScreen = false
       if !isDetachedWindow { store.desktopFullScreen = false }
     }
-    .task(id: "\(vm.id)-\(port)") {
-      while !Task.isCancelled {
-        await probe()
-        let delay: UInt64 = ready ? 6_000_000_000 : 2_000_000_000
-        try? await Task.sleep(nanoseconds: delay)
+    .onAppear {
+      if !isDetachedElsewhere && !installing && store.busy?.name != vm.id {
+        tunnel.start(vmID: vm.id)
+      }
+    }
+    .onDisappear {
+      tunnel.stop()
+    }
+    .onChange(of: isDetachedElsewhere) { _, detached in
+      if detached {
+        tunnel.stop()
+      } else if !installing && store.busy?.name != vm.id {
+        tunnel.start(vmID: vm.id)
       }
     }
   }
@@ -704,9 +858,7 @@ struct DetachedDesktopView: View {
         )
       } else {
         VStack(spacing: 12) {
-          Image(systemName: "macwindow")
-            .font(.system(size: 28))
-            .foregroundStyle(Color.muted)
+          LoadingSpinner()
           Text("Waiting for “\(vmID)”…")
             .foregroundStyle(Color.muted)
         }
@@ -719,7 +871,7 @@ struct DetachedDesktopView: View {
     .preferredColorScheme(.dark)
     .tint(Color.neon)
     .buttonStyle(.plain)
-    .navigationTitle("\(vmID) · Linux Desktop")
+    .navigationTitle("\(vmID) · Private Linux Desktop")
     .onAppear {
       store.detachedVMs.insert(vmID)
     }

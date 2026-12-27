@@ -216,3 +216,23 @@ struct MachineArt: View {
     .accessibilityHidden(true)
   }
 }
+
+struct LoadingSpinner: View {
+  var body: some View {
+    ProgressView()
+      .progressViewStyle(.circular)
+      .controlSize(.regular)
+  }
+}
+
+struct PageTransitionOverlay: View {
+  var body: some View {
+    ZStack {
+      Color.black.opacity(0.62)
+      LoadingSpinner()
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}

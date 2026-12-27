@@ -1,9 +1,12 @@
 // MAC-SL's process boundary. Only known templates and validated arguments reach Lima.
+mod checkpoint;
 mod daemon;
 mod fastpath;
+mod labs;
 mod qcow2;
 mod sha256;
 mod vz;
+mod workflow;
 
 use std::{
     env, fs, io,
@@ -115,7 +118,7 @@ alpine-3.21\n\
 experimental/almalinux-kitten-10\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | shell NAME [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -154,6 +157,116 @@ fn parse_desktop(s: &str) -> Result<&'static str> {
 }
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+fn random_session_password() -> Result<String> {
+    use io::Read;
+    const CHARSET: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut file = fs::File::open("/dev/urandom").map_err(|e| format!("CSPRNG error: {e}"))?;
+    let mut buf = [0u8; 16];
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("CSPRNG read error: {e}"))?;
+    let mut out = String::with_capacity(12);
+    for b in buf.iter().take(12) {
+        out.push(CHARSET[(*b as usize) % CHARSET.len()] as char);
+    }
+    Ok(out)
+}
+fn ssh_alias_from_config(vm_dir: &std::path::Path, fallback: &str) -> String {
+    let cfg = vm_dir.join("ssh.config");
+    if let Ok(text) = fs::read_to_string(cfg) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Host ") {
+                let alias = rest.split_whitespace().next().unwrap_or("");
+                if !alias.is_empty() && !alias.contains('*') {
+                    return alias.to_string();
+                }
+            }
+        }
+    }
+    format!("lima-{fallback}")
+}
+fn strip_legacy_gui_port_forward(yaml_path: &std::path::Path) -> Result<bool> {
+    if !yaml_path.is_file() || yaml_path.is_symlink() {
+        return Ok(false);
+    }
+    let original = fs::read_to_string(yaml_path).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = original.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed == "- guestPort: \"6080\"" || trimmed == "- guestPort: 6080" {
+            changed = true;
+            i += 1;
+            while i < lines.len() {
+                let next_t = lines[i].trim();
+                if next_t.starts_with("hostPort:") || next_t.starts_with("hostIP:") {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(line);
+        i += 1;
+    }
+    if changed {
+        // Remove dangling empty `portForwards:` header if no list items follow it
+        let mut cleaned: Vec<&str> = Vec::with_capacity(out.len());
+        for idx in 0..out.len() {
+            if out[idx].trim() == "portForwards:" {
+                let has_item = out
+                    .get(idx + 1)
+                    .is_some_and(|next| next.trim_start().starts_with('-'));
+                if !has_item {
+                    continue;
+                }
+            }
+            cleaned.push(out[idx]);
+        }
+        let mut text = cleaned.join("\n");
+        if original.ends_with('\n') {
+            text.push('\n');
+        }
+        fs::write(yaml_path, text).map_err(|e| e.to_string())?;
+    }
+    Ok(changed)
+}
+#[cfg(target_os = "macos")]
+fn with_vm_lock<T>(root: &std::path::Path, name: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::os::unix::io::AsRawFd;
+    const LOCK_EX: i32 = 2;
+    const LOCK_UN: i32 = 8;
+    let lock_path = root.join(format!("{name}.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Cannot acquire machine lock: {e}"))?;
+    unsafe {
+        if flock(file.as_raw_fd(), LOCK_EX) != 0 {
+            return Err("Failed to lock machine operation.".into());
+        }
+    }
+    let result = f();
+    unsafe {
+        let _ = flock(file.as_raw_fd(), LOCK_UN);
+    }
+    result
+}
+#[cfg(not(target_os = "macos"))]
+fn with_vm_lock<T>(
+    _root: &std::path::Path,
+    _name: &str,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    f()
 }
 struct ExtraOpts {
     rosetta: &'static str,
@@ -275,10 +388,7 @@ fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, name: &str, home_dir: 
     if opts.dns != "auto" {
         args.push(format!("--dns={}", opts.dns));
     }
-    if opts.gui == "1" {
-        let port = gui_port_for(name);
-        args.push(format!("--port-forward={port}:6080,static=true"));
-    }
+    let _ = name;
 }
 fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
     if !(a.len() == 5 || a.len() == 8 || a.len() == 11 || a.len() == 12 || a.len() == 13)
@@ -475,6 +585,385 @@ fn run(a: &[String]) -> Result<()> {
             fs::remove_dir_all(&cache_dir).map_err(|e| format!("Could not clear cache: {e}"))?;
         }
         return Ok(());
+    }
+    if op == "host-resources" {
+        let host_ram = labs::host_ram_bytes();
+        let free_disk = labs::free_disk_bytes(&root);
+        let mut alloc_ram_gib = 0u64;
+        let mut live_rss = 0u64;
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("spec") || p.is_symlink() {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !valid(stem) {
+                    continue;
+                }
+                if let Some((_, rss, _, _)) = fastpath::vm_stats(&home.join(stem)) {
+                    live_rss = live_rss.saturating_add(rss);
+                    if let Ok(txt) = fs::read_to_string(&p) {
+                        if let Some(ram) = txt
+                            .trim()
+                            .split('\t')
+                            .nth(2)
+                            .and_then(|v| v.parse::<u64>().ok())
+                        {
+                            alloc_ram_gib = alloc_ram_gib.saturating_add(ram);
+                        }
+                    }
+                }
+            }
+        }
+        println!("{host_ram}\t{free_disk}\t{alloc_ram_gib}\t{live_rss}");
+        return Ok(());
+    }
+    if op == "lab" {
+        let sub = a.get(1).map(String::as_str).ok_or(USAGE)?;
+        match sub {
+            "presets" => {
+                for id in labs::BUILTIN_PRESETS {
+                    if let Some(p) = labs::builtin_preset(id) {
+                        let total_cpus: u32 = p.machines.iter().map(|m| m.cpus).sum();
+                        let total_ram: u32 = p.machines.iter().map(|m| m.ram).sum();
+                        let total_disk: u32 = p.machines.iter().map(|m| m.disk).sum();
+                        let template_summary = if p.machines.len() == 1 {
+                            p.machines[0].template.clone()
+                        } else {
+                            p.machines
+                                .iter()
+                                .map(|m| m.template.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        };
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                            p.name,
+                            template_summary,
+                            total_cpus,
+                            total_ram,
+                            total_disk,
+                            p.description,
+                            p.machines.len(),
+                            labs::preset_category(id)
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            "preview" if a.len() == 3 => {
+                let profile = labs::load_profile(&a[2])?;
+                for action in labs::preview_lab(&root, &home, &profile) {
+                    let m = action.machine();
+                    let note = match &action {
+                        labs::LabAction::Update(_, reason) => reason.as_str(),
+                        labs::LabAction::Reuse(_) => "Matches existing VM",
+                        labs::LabAction::Create(_) => "New VM will be created",
+                    };
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{note}",
+                        action.label(),
+                        m.name,
+                        m.template,
+                        m.cpus,
+                        m.ram,
+                        m.disk
+                    );
+                }
+                return Ok(());
+            }
+            "apply" if a.len() >= 3 => {
+                let profile = labs::load_profile(&a[2])?;
+                let replace = a.iter().any(|x| x == "--replace");
+                let only = a
+                    .windows(2)
+                    .find(|w| w[0] == "--only")
+                    .map(|w| w[1].as_str());
+                let exe = env::current_exe().map_err(|e| e.to_string())?;
+                for action in labs::preview_lab(&root, &home, &profile) {
+                    let m = action.machine();
+                    if let Some(target) = only {
+                        if m.name != target {
+                            continue;
+                        }
+                    }
+                    match action {
+                        labs::LabAction::Reuse(_) => {
+                            let mut mapped = Vec::new();
+                            for gp in &m.ports {
+                                if let Ok(pair) =
+                                    workflow::add_port_mapping(&root, &home, &m.name, *gp, None)
+                                {
+                                    mapped.push(pair);
+                                }
+                            }
+                            let _ = labs::write_lab_env(
+                                &root,
+                                &profile.name,
+                                &m.name,
+                                &m.template,
+                                &mapped,
+                            );
+                            println!("REUSED\t{}", m.name);
+                        }
+                        labs::LabAction::Update(_, ref reason) if !replace => {
+                            return Err(format!(
+                                "VM '{}' differs from profile ({reason}). Re-run with --replace to recreate.",
+                                m.name
+                            ));
+                        }
+                        labs::LabAction::Create(_) | labs::LabAction::Update(_, _) => {
+                            if matches!(action, labs::LabAction::Update(_, _)) {
+                                let _ = Command::new(&exe).args(["stop", &m.name]).status();
+                                let del = Command::new(&exe)
+                                    .args(["delete", &m.name, "--confirm", &m.name])
+                                    .status()
+                                    .map_err(|e| e.to_string())?;
+                                if !del.success() {
+                                    return Err(format!("Could not replace '{}'.", m.name));
+                                }
+                            }
+                            let status = Command::new(&exe)
+                                .args([
+                                    "create",
+                                    &m.name,
+                                    &m.template,
+                                    &m.cpus.to_string(),
+                                    &m.ram.to_string(),
+                                    &m.disk.to_string(),
+                                ])
+                                .status()
+                                .map_err(|e| e.to_string())?;
+                            if !status.success() {
+                                return Err(format!("Failed to create '{}'.", m.name));
+                            }
+                            let mut mapped = Vec::new();
+                            for gp in &m.ports {
+                                if let Ok(pair) =
+                                    workflow::add_port_mapping(&root, &home, &m.name, *gp, None)
+                                {
+                                    mapped.push(pair);
+                                }
+                            }
+                            let _ = labs::write_lab_env(
+                                &root,
+                                &profile.name,
+                                &m.name,
+                                &m.template,
+                                &mapped,
+                            );
+                            println!("CREATED\t{}", m.name);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            "export" if a.len() == 4 && valid(&a[2]) => {
+                let json = labs::export_vm_profile(&root, &a[2])?;
+                fs::write(&a[3], json).map_err(|e| e.to_string())?;
+                println!("EXPORTED\t{}", a[3]);
+                return Ok(());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    if op == "checkpoint" {
+        let sub = a.get(1).map(String::as_str).ok_or(USAGE)?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let bin = exe.parent().unwrap().join("limactl");
+        match sub {
+            "list" if a.len() == 3 && valid(&a[2]) => {
+                for cp in checkpoint::list_checkpoints(&root, &a[2]) {
+                    print!("{}", cp.to_tsv());
+                }
+                return Ok(());
+            }
+            "create" if (a.len() == 3 || a.len() == 4) && valid(&a[2]) => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&home)
+                    .map_err(|e| e.to_string())?;
+                if !verify_stopped(&bin, &home, &a[2])? {
+                    return Err("Stop the machine before creating a checkpoint.".into());
+                }
+                let meta = checkpoint::create_checkpoint(
+                    &root,
+                    &home,
+                    &bin,
+                    &a[2],
+                    a.get(3).map(String::as_str),
+                )?;
+                print!("{}", meta.to_tsv());
+                return Ok(());
+            }
+            "restore" if a.len() == 5 && valid(&a[2]) && valid(&a[4]) => {
+                let remapped = checkpoint::restore_checkpoint(&root, &home, &a[2], &a[3], &a[4])?;
+                println!("RESTORED\t{}\t{}", a[4], remapped.len());
+                return Ok(());
+            }
+            "delete" if a.len() == 4 && valid(&a[2]) => {
+                checkpoint::delete_checkpoint(&root, &a[2], &a[3])?;
+                return Ok(());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    if op == "default" {
+        if a.len() == 1 {
+            match workflow::get_default_optional(&root, &home) {
+                Some(name) => println!("{name}"),
+                None => return Err("No default machine set. Run 'macsl default <name>'.".into()),
+            }
+            return Ok(());
+        }
+        if a.len() == 2 {
+            workflow::set_default(&root, &home, &a[1])?;
+            println!("{}", a[1]);
+            return Ok(());
+        }
+        return Err(USAGE.into());
+    }
+    if op == "cli-status" {
+        let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
+        let link = PathBuf::from(user_home).join(".local/bin/macsl");
+        if link.symlink_metadata().is_ok() {
+            println!("INSTALLED\t{}", link.display());
+        } else {
+            println!("MISSING\t{}", link.display());
+        }
+        return Ok(());
+    }
+    if op == "install-cli" {
+        let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let bin_dir = PathBuf::from(user_home).join(".local/bin");
+        let dest = workflow::install_cli_symlink(&exe, &bin_dir)?;
+        println!("INSTALLED\t{}", dest.display());
+        return Ok(());
+    }
+    if op == "ssh-config" {
+        if !(a.len() == 2 || (a.len() == 3 && a[2] == "--apply")) || !valid(&a[1]) {
+            return Err(USAGE.into());
+        }
+        let block = workflow::format_ssh_config(&home, &a[1])?;
+        if a.len() == 3 {
+            let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
+            let cfg = PathBuf::from(user_home).join(".ssh/config");
+            workflow::install_ssh_config_block(&cfg, &a[1], &block)?;
+            println!("SAVED\t{}", cfg.display());
+        } else {
+            print!("{block}");
+        }
+        return Ok(());
+    }
+    if op == "project-get" && a.len() == 2 && valid(&a[1]) {
+        let (mode, path) = workflow::load_project(&root, &a[1]);
+        if path.is_empty() {
+            println!("{mode}");
+        } else {
+            println!("{mode}\t{path}");
+        }
+        return Ok(());
+    }
+    if op == "ports" && a.len() == 2 && valid(&a[1]) {
+        for (g, h) in workflow::load_ports(&root, &a[1]) {
+            println!("{g}\t{h}");
+        }
+        return Ok(());
+    }
+    if op == "port-add" && (a.len() == 3 || a.len() == 4) && valid(&a[1]) {
+        let guest: u16 = a[2]
+            .parse()
+            .map_err(|_| "Guest port must be between 1 and 65535.".to_string())?;
+        let host: Option<u16> = match a.get(3) {
+            Some(s) => Some(
+                s.parse()
+                    .map_err(|_| "Host port must be between 1 and 65535.".to_string())?,
+            ),
+            None => None,
+        };
+        let (g, h) = workflow::add_port_mapping(&root, &home, &a[1], guest, host)?;
+        println!("MAPPED\t{g}\t{h}");
+        return Ok(());
+    }
+    if op == "port-remove" && a.len() == 3 && valid(&a[1]) {
+        let guest: u16 = a[2]
+            .parse()
+            .map_err(|_| "Guest port must be between 1 and 65535.".to_string())?;
+        workflow::remove_port_mapping(&root, &home, &a[1], guest)?;
+        return Ok(());
+    }
+    if op == "run" {
+        let sep = a
+            .iter()
+            .position(|x| x == "--")
+            .ok_or("Usage: macsl run [NAME] -- <COMMAND...>")?;
+        let cmd_args = &a[sep + 1..];
+        if cmd_args.is_empty() {
+            return Err("Provide a command after '--'.".into());
+        }
+        let name = if sep == 1 {
+            workflow::get_default(&root, &home)?
+        } else if sep == 2 && valid(&a[1]) {
+            a[1].clone()
+        } else {
+            return Err(USAGE.into());
+        };
+        let vm_dir = home.join(&name);
+        if !vm_dir.join("lima.yaml").is_file() {
+            return Err(format!("Machine '{name}' does not exist."));
+        }
+        // Auto-start stopped VM through the same readiness check
+        let (st, _) = daemon::reconcile_status(&root, &home, &name);
+        if st != daemon::LifecycleState::Ready {
+            let exe = env::current_exe().map_err(|e| e.to_string())?;
+            let status = Command::new(exe)
+                .args(["start", &name])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("Could not start '{name}'."));
+            }
+        }
+        let remote_cmdline = workflow::build_remote_argv(cmd_args);
+        if let Some(mut ssh_cmd) =
+            fastpath::direct_ssh_command(&vm_dir, &name, std::slice::from_ref(&remote_cmdline))
+        {
+            let status = ssh_cmd.status().map_err(|e| e.to_string())?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let bin = exe.parent().unwrap().join("limactl");
+        let status = Command::new(bin)
+            .env("LIMA_HOME", &home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env_remove("LIMA_TEMPLATES_PATH")
+            .env_remove("SSH")
+            .args(["shell", &name, "--", "sh", "-c", &remote_cmdline])
+            .status()
+            .map_err(|e| e.to_string())?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    if op == "shell" && a.len() == 1 {
+        let name = workflow::get_default(&root, &home)?;
+        let (st, _) = daemon::reconcile_status(&root, &home, &name);
+        if st != daemon::LifecycleState::Ready {
+            let exe = env::current_exe().map_err(|e| e.to_string())?;
+            let status = Command::new(exe)
+                .args(["start", &name])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("Could not start '{name}'."));
+            }
+        }
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let err = Command::new(exe).args(["shell", &name]).exec();
+        return Err(err.to_string());
     }
     if op == "vz-check" {
         let exe = env::current_exe().map_err(|e| e.to_string())?;
@@ -804,8 +1293,89 @@ fn run(a: &[String]) -> Result<()> {
                 }
                 return Ok(());
             }
-            "start" | "stop" if a.len() == 2 => {
-                cmd.args([op, "-y", name]);
+            "status" if a.len() == 2 => {
+                if let Ok(resp) = daemon::query(&root, &format!("status {name}")) {
+                    print!("{resp}");
+                    return Ok(());
+                }
+                let (st, diag) = daemon::reconcile_status(&root, &home, name);
+                if diag.is_empty() {
+                    println!("{}", st.as_str());
+                } else {
+                    println!("{}\t{diag}", st.as_str());
+                }
+                return Ok(());
+            }
+            "start" | "stop" | "restart" if a.len() == 2 => {
+                if let Some(res) = daemon::try_lifecycle(&root, op, name) {
+                    return res;
+                }
+                let vm_dir = home.join(name);
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                return with_vm_lock(&root, name, || {
+                    let run_sub = |sub: &str| -> Result<()> {
+                        let out = Command::new(&bin)
+                            .env("LIMA_HOME", &home)
+                            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                            .env_remove("LIMA_TEMPLATES_PATH")
+                            .env_remove("SSH")
+                            .current_dir(&root)
+                            .args([sub, "-y", name])
+                            .output()
+                            .map_err(|e| e.to_string())?;
+                        if !out.status.success() {
+                            let err =
+                                daemon::sanitize_diagnostic(&String::from_utf8_lossy(&out.stderr));
+                            return Err(if err.is_empty() {
+                                format!("Failed to {sub} machine.")
+                            } else {
+                                err
+                            });
+                        }
+                        Ok(())
+                    };
+                    if op == "stop" {
+                        daemon::save_state(&root, name, daemon::LifecycleState::Stopping, "");
+                        let res = run_sub("stop");
+                        match &res {
+                            Ok(()) => {
+                                daemon::save_state(&root, name, daemon::LifecycleState::Stopped, "")
+                            }
+                            Err(e) => {
+                                daemon::save_state(&root, name, daemon::LifecycleState::Failed, e)
+                            }
+                        }
+                        return res;
+                    }
+                    if op == "restart" {
+                        let (st, _) = daemon::reconcile_status(&root, &home, name);
+                        if st != daemon::LifecycleState::Stopped
+                            && st != daemon::LifecycleState::Failed
+                        {
+                            daemon::save_state(&root, name, daemon::LifecycleState::Stopping, "");
+                            run_sub("stop")?;
+                        }
+                    }
+                    daemon::save_state(&root, name, daemon::LifecycleState::Starting, "");
+                    let res = run_sub("start").and_then(|()| {
+                        daemon::wait_for_guest_ready(
+                            &vm_dir,
+                            name,
+                            std::time::Duration::from_secs(60),
+                        )
+                    });
+                    match &res {
+                        Ok(()) => {
+                            daemon::save_state(&root, name, daemon::LifecycleState::Ready, "")
+                        }
+                        Err(e) => {
+                            daemon::save_state(&root, name, daemon::LifecycleState::Failed, e)
+                        }
+                    }
+                    res
+                });
             }
             "delete" => {
                 if a.len() != 4 || a[2] != "--confirm" || &a[3] != name {
@@ -832,6 +1402,210 @@ fn run(a: &[String]) -> Result<()> {
                 }
                 fs::remove_file(spec)
                     .map_err(|e| format!("Machine removed, but profile cleanup failed: {e}"))?;
+                daemon::clear_state(&root, name);
+                workflow::cleanup_vm_metadata(&root, name);
+                let _ = fs::remove_file(root.join(format!("{name}.lock")));
+                return Ok(());
+            }
+            "project-set" if (a.len() == 3 || a.len() == 4) => {
+                let mode = a[2].as_str();
+                if !matches!(mode, "none" | "ro" | "rw") {
+                    return Err("Project mode must be none, ro, or rw.".into());
+                }
+                if !verify_stopped(&bin, &home, name)? {
+                    return Err(
+                        "Stop the machine before changing its shared project folder.".into(),
+                    );
+                }
+                let canon = if mode == "none" {
+                    None
+                } else {
+                    let raw = a.get(3).ok_or("Choose a host project folder.")?;
+                    Some(workflow::validate_project_path(raw)?)
+                };
+                cmd.args(["edit", "-y", name]);
+                match (mode, &canon) {
+                    ("none", _) => cmd.arg("--mount-none"),
+                    ("ro", Some(p)) => cmd
+                        .arg("--mount-type=virtiofs")
+                        .arg(format!("--mount-only={}", p.display())),
+                    ("rw", Some(p)) => cmd
+                        .arg("--mount-type=virtiofs")
+                        .arg(format!("--mount-only={}:w", p.display())),
+                    _ => unreachable!(),
+                };
+                let status = cmd.status().map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err("Could not update shared project folder.".into());
+                }
+                workflow::save_project(&root, name, mode, canon.as_deref())?;
+                if let Some(p) = canon {
+                    println!("{mode}\t{}", p.display());
+                } else {
+                    println!("none");
+                }
+                return Ok(());
+            }
+            "desktop-repair" if a.len() == 2 => {
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                let stripped = strip_legacy_gui_port_forward(&yaml)?;
+                if stripped {
+                    println!("Removed legacy public GUI port forward from lima.yaml.");
+                }
+                if !verify_stopped(&bin, &home, name)? {
+                    let default_de = fs::read_to_string(&spec)
+                        .ok()
+                        .and_then(|s| s.trim().split('\t').nth(12).map(String::from))
+                        .filter(|d| DESKTOPS.contains(&d.as_str()))
+                        .unwrap_or_else(|| "xfce".into());
+                    let exe = env::current_exe().map_err(|e| e.to_string())?;
+                    let status = Command::new(exe)
+                        .args(["desktop-setup", name, &default_de])
+                        .status()
+                        .map_err(|e| format!("Desktop repair failed: {e}"))?;
+                    if !status.success() {
+                        return Err("Desktop repair failed inside the Linux guest.".into());
+                    }
+                }
+                println!("DESKTOP_REPAIRED");
+                return Ok(());
+            }
+            "desktop-session" if a.len() == 2 => {
+                use io::{Read, Write};
+                use std::net::TcpListener;
+                use std::process::Stdio;
+                let vm_dir = home.join(name);
+                if !yaml.is_file() || yaml.is_symlink() {
+                    return Err("Cannot verify the MAC-SL machine.".into());
+                }
+                if !vm_dir.join("ssh.config").is_file() {
+                    return Err(
+                        "Start the machine before opening a private desktop session.".into(),
+                    );
+                }
+                let pass = random_session_password()?;
+                let rotate_script = r#"set -e
+TARGET_USER="$(id -un)"
+TARGET_HOME="$HOME"
+if [ -f /etc/systemd/system/macsl-xvnc.service ]; then
+  U="$(awk -F= '/^User=/{print $2;exit}' /etc/systemd/system/macsl-xvnc.service)"
+  if [ -n "$U" ]; then
+    TARGET_USER="$U"
+    H="$(getent passwd "$U" | cut -d: -f6)"
+    [ -n "$H" ] && TARGET_HOME="$H"
+  fi
+fi
+VNCPASS="$(command -v vncpasswd || command -v tigervncpasswd || true)"
+if [ -z "$VNCPASS" ]; then
+  echo "vncpasswd not found; run desktop-repair first." >&2
+  exit 1
+fi
+sudo mkdir -p "$TARGET_HOME/.vnc"
+sudo chmod 0700 "$TARGET_HOME/.vnc"
+sudo chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.vnc"
+printf '%s\n' "$SESSION_PASS" | sudo -u "$TARGET_USER" "$VNCPASS" -f > /tmp/.macsl-pw.$$
+sudo mv -f /tmp/.macsl-pw.$$ "$TARGET_HOME/.vnc/macsl.passwd"
+sudo chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.vnc/macsl.passwd"
+sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
+"#;
+                let apply_pass = |pw: &str| -> Result<()> {
+                    let mut c = Command::new(&bin);
+                    c.env("LIMA_HOME", &home)
+                        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                        .env_remove("LIMA_TEMPLATES_PATH")
+                        .env_remove("SSH")
+                        .current_dir(&root)
+                        .args(["shell", name, "--", "sh", "-s"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped());
+                    let mut child = c.spawn().map_err(|e| format!("Session auth error: {e}"))?;
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let header = format!("SESSION_PASS={}\n", sh_quote(pw));
+                        let _ = stdin.write_all(header.as_bytes());
+                        let _ = stdin.write_all(rotate_script.as_bytes());
+                    }
+                    let out = child
+                        .wait_with_output()
+                        .map_err(|e| format!("Session auth failed: {e}"))?;
+                    if !out.status.success() {
+                        let msg =
+                            daemon::sanitize_diagnostic(&String::from_utf8_lossy(&out.stderr));
+                        return Err(if msg.is_empty() {
+                            "Could not rotate desktop session credential.".into()
+                        } else {
+                            msg
+                        });
+                    }
+                    Ok(())
+                };
+                apply_pass(&pass)?;
+
+                let local_port = {
+                    let listener = TcpListener::bind("127.0.0.1:0")
+                        .map_err(|e| format!("Cannot allocate local tunnel port: {e}"))?;
+                    listener.local_addr().map_err(|e| e.to_string())?.port()
+                };
+                let alias = ssh_alias_from_config(&vm_dir, name);
+                let mut tunnel = Command::new("/usr/bin/ssh")
+                    .args([
+                        "-F",
+                        vm_dir.join("ssh.config").to_str().unwrap_or(""),
+                        "-N",
+                        "-o",
+                        "ExitOnForwardFailure=yes",
+                        "-o",
+                        "ServerAliveInterval=15",
+                        "-o",
+                        "ServerAliveCountMax=3",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-o",
+                        "ForwardAgent=no",
+                        "-L",
+                        &format!("127.0.0.1:{local_port}:127.0.0.1:6080"),
+                        &alias,
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch SSH desktop tunnel: {e}"))?;
+
+                let mut ready = false;
+                for _ in 0..20 {
+                    if let Ok(Some(_)) = tunnel.try_wait() {
+                        break;
+                    }
+                    if std::net::TcpStream::connect(("127.0.0.1", local_port)).is_ok() {
+                        ready = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+                if !ready {
+                    let _ = tunnel.kill();
+                    let _ = tunnel.wait();
+                    if let Ok(discard) = random_session_password() {
+                        let _ = apply_pass(&discard);
+                    }
+                    return Err("Private SSH desktop tunnel failed to connect.".into());
+                }
+
+                println!("SESSION\t{local_port}\t{pass}");
+                let _ = io::stdout().flush();
+
+                // Block until parent closes stdin (view closed / re-attached / app quitting)
+                let mut buf = [0u8; 1];
+                let _ = io::stdin().read(&mut buf);
+
+                let _ = tunnel.kill();
+                let _ = tunnel.wait();
+                if let Ok(discard) = random_session_password() {
+                    let _ = apply_pass(&discard);
+                }
                 return Ok(());
             }
             "desktop-setup" if (2..=4).contains(&a.len()) => {
@@ -862,11 +1636,13 @@ fn run(a: &[String]) -> Result<()> {
                     _ => "",
                 };
                 let gui_pass = env::var("MACSL_GUI_PASS").unwrap_or_default();
+                let init_vnc_pass = random_session_password()?;
                 let header = format!(
-                    "GUI_DE={}\nGUI_USER={}\nGUI_PASS={}\n",
+                    "GUI_DE={}\nGUI_USER={}\nGUI_PASS={}\nINIT_VNC_PASS={}\n",
                     sh_quote(desktop_env),
                     sh_quote(gui_user),
-                    sh_quote(&gui_pass)
+                    sh_quote(&gui_pass),
+                    sh_quote(&init_vnc_pass)
                 );
                 let setup_script = r#"set -e
 # 1. Optional Linux account & password (keeps desktop screen visible with auto-start)
@@ -945,6 +1721,20 @@ fi
 
 XVNC_BIN="$(command -v Xvnc)"
 WS_BIN="$(command -v websockify)"
+VNCPASS_BIN="$(command -v vncpasswd || command -v tigervncpasswd || true)"
+if [ -z "$VNCPASS_BIN" ]; then
+  echo "vncpasswd not found." >&2; exit 1
+fi
+
+# Configure private VNC auth file (0600, never exposed in args or URLs)
+VNC_PASS_FILE="$TARGET_HOME/.vnc/macsl.passwd"
+sudo mkdir -p "$TARGET_HOME/.vnc"
+sudo chmod 0700 "$TARGET_HOME/.vnc"
+sudo chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.vnc"
+printf '%s\n' "$INIT_VNC_PASS" | sudo -u "$TARGET_USER" "$VNCPASS_BIN" -f > /tmp/.macsl-initpw.$$
+sudo mv -f /tmp/.macsl-initpw.$$ "$VNC_PASS_FILE"
+sudo chown "$TARGET_USER:$TARGET_USER" "$VNC_PASS_FILE"
+sudo chmod 0600 "$VNC_PASS_FILE"
 
 # 3. Write session launcher (disables idle blanking so the screen stays visible)
 if [ "$GUI_DE" = "gnome" ]; then
@@ -996,7 +1786,7 @@ Environment=HOME=$TARGET_HOME
 Environment=USER=$TARGET_USER
 WorkingDirectory=$TARGET_HOME
 ExecStartPre=-/bin/rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
-ExecStart=$XVNC_BIN :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes None -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1
+ExecStart=$XVNC_BIN :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes VncAuth -rfbauth $VNC_PASS_FILE -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1
 Restart=always
 RestartSec=1
 
@@ -1034,7 +1824,7 @@ Requires=macsl-xvnc.service
 
 [Service]
 Type=simple
-ExecStart=$WS_BIN --web=$NOVNC_DIR 0.0.0.0:6080 127.0.0.1:5901
+ExecStart=$WS_BIN --web=$NOVNC_DIR 127.0.0.1:6080 127.0.0.1:5901
 Restart=always
 RestartSec=1
 
@@ -1050,7 +1840,7 @@ else
   if [ -f /tmp/macsl-novnc.pid ]; then kill "$(cat /tmp/macsl-novnc.pid)" >/dev/null 2>&1 || true; rm -f /tmp/macsl-novnc.pid; fi
   pkill -x Xvnc >/dev/null 2>&1 || true
   rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
-  nohup "$XVNC_BIN" :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes None -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1 </dev/null >/tmp/macsl-xvnc.log 2>&1 &
+  nohup "$XVNC_BIN" :1 -geometry 1440x900 -depth 24 -rfbport 5901 -localhost -SecurityTypes VncAuth -rfbauth "$VNC_PASS_FILE" -FrameRate 60 -CompareFB 1 -AlwaysShared -AcceptSetDesktopSize=1 </dev/null >/tmp/macsl-xvnc.log 2>&1 &
   XVNC_PID=$!
   echo "$XVNC_PID" > /tmp/macsl-xvnc.pid
   sleep 1
@@ -1060,7 +1850,7 @@ else
     exit 1
   fi
   DISPLAY=:1 nohup /usr/local/bin/macsl-session.sh </dev/null >/tmp/macsl-xfce.log 2>&1 &
-  nohup "$WS_BIN" --web="$NOVNC_DIR" 0.0.0.0:6080 127.0.0.1:5901 </dev/null >/tmp/macsl-novnc.log 2>&1 &
+  nohup "$WS_BIN" --web="$NOVNC_DIR" 127.0.0.1:6080 127.0.0.1:5901 </dev/null >/tmp/macsl-novnc.log 2>&1 &
   NOVNC_PID=$!
   echo "$NOVNC_PID" > /tmp/macsl-novnc.pid
 fi
@@ -1154,18 +1944,20 @@ echo DESKTOP_READY
                 if !vm_dir.join("lima.yaml").is_file() {
                     continue;
                 }
-                match fastpath::fast_vm_status(&vm_dir) {
-                    Some(status) => {
-                        if let Ok(spec_text) = fs::read_to_string(&path) {
-                            if let Some(ref mut rows) = fast_rows {
-                                rows.push((stem.to_string(), status, spec_text.trim().to_string()));
-                            }
+                if fastpath::fast_vm_status(&vm_dir).is_some() {
+                    let (status, _) = daemon::reconcile_status(&root, &home, stem);
+                    if let Ok(spec_text) = fs::read_to_string(&path) {
+                        if let Some(ref mut rows) = fast_rows {
+                            rows.push((
+                                stem.to_string(),
+                                status.as_str(),
+                                spec_text.trim().to_string(),
+                            ));
                         }
                     }
-                    None => {
-                        fast_rows = None;
-                        break;
-                    }
+                } else {
+                    fast_rows = None;
+                    break;
                 }
             }
         } else {
@@ -1204,6 +1996,7 @@ echo DESKTOP_READY
 extern "C" {
     fn setsid() -> i32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
 }
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|a| a == "catalog") && env::args_os().len() == 2 {
@@ -1350,7 +2143,7 @@ mod tests {
         assert_eq!(CATALOG_OUTPUT, expected.as_bytes());
     }
     #[test]
-    fn gui_mode_adds_static_port_forward_without_video_window() {
+    fn gui_mode_keeps_display_private_without_video_or_port_forward() {
         let a = [
             "desktop-vm",
             "ubuntu-24.04",
@@ -1371,12 +2164,34 @@ mod tests {
         let port = gui_port_for("desktop-vm");
         assert!((6080..6180).contains(&port));
         assert!(!args.contains(&"--video=true".to_string()));
-        assert!(args.contains(&format!("--port-forward={port}:6080,static=true")));
+        assert!(!args.iter().any(|x| x.starts_with("--port-forward=")));
 
         // Invalid GUI flag is rejected
         let mut bad = a.clone();
         bad[11] = "2".into();
         assert!(config(&bad, "/Users/demo").is_err());
+    }
+    #[test]
+    fn random_password_and_legacy_port_strip() {
+        let p1 = random_session_password().unwrap();
+        let p2 = random_session_password().unwrap();
+        assert_eq!(p1.len(), 12);
+        assert_eq!(p2.len(), 12);
+        assert_ne!(p1, p2);
+
+        let tmp = std::env::temp_dir().join(format!("macsl-yaml-{}", std::process::id()));
+        fs::write(
+            &tmp,
+            "cpus: 2\nportForwards:\n- guestPort: \"6080\"\n  hostPort: \"6118\"\ndisk: 24GiB\n",
+        )
+        .unwrap();
+        assert!(strip_legacy_gui_port_forward(&tmp).unwrap());
+        let after = fs::read_to_string(&tmp).unwrap();
+        assert!(!after.contains("6080"));
+        assert!(!after.contains("6118"));
+        assert!(!after.contains("portForwards:"));
+        assert!(after.contains("disk: 24GiB"));
+        let _ = fs::remove_file(&tmp);
     }
     #[test]
     fn desktop_env_and_linux_user_validation() {

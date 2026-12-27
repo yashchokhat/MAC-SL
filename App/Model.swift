@@ -12,6 +12,17 @@ struct Distro: Identifiable, Hashable {
     items.sorted { $0.version.localizedStandardCompare($1.version) == .orderedDescending }
   }
   var versions: [Distro] { Self.versionsByFamily[name] ?? [self] }
+  private static let headlessFamilies: Set<String> = [
+    "Docker", "Podman", "K3s", "Kubernetes", "Gentoo",
+  ]
+  /// Whether this OS family supports automated desktop (GUI) installation in `msl desktop-setup`.
+  var supportsGUI: Bool { !Self.headlessFamilies.contains(name) }
+  /// Desktop environments supported by this OS family's package manager.
+  var supportedDesktops: [DesktopEnvironment] {
+    guard supportsGUI else { return [] }
+    if name == "Alpine" { return [.xfce] }
+    return DesktopEnvironment.allCases
+  }
   let id: String, name: String, version: String, mark: String
   init(_ id: String, _ name: String, _ version: String, _ mark: String) {
     self.id = id
@@ -125,17 +136,37 @@ enum DesktopEnvironment: String, CaseIterable, Identifiable, Hashable {
   }
 }
 
+enum MachineState: String {
+  case starting = "Starting"
+  case ready = "Ready"
+  case stopping = "Stopping"
+  case stopped = "Stopped"
+  case failed = "Failed"
+
+  static func parse(_ raw: String) -> MachineState {
+    switch raw {
+    case "Ready", "Running": .ready
+    case "Starting": .starting
+    case "Stopping": .stopping
+    case "Failed": .failed
+    default: .stopped
+    }
+  }
+}
+
 struct Machine: Identifiable {
-  let id: String, status: String, distro: Distro, cpu: Int, ram: Int, disk: Int
+  let id: String, status: String, state: MachineState, distro: Distro, cpu: Int, ram: Int, disk: Int
   let rosetta: Bool, nested: Bool, mount: MountMode
   let shell: GuestShell, sshPort: Int, dns: String
   let gui: Bool, guiPort: Int, desktopEnv: DesktopEnvironment
-  var running: Bool { status == "Running" }
+  var diagnostic: String?
+  var running: Bool { state == .ready }
   init?(_ row: Substring) {
     let fields = row.split(separator: "\t").map(String.init)
     guard fields.count >= 6, let d = Distro.all.first(where: { $0.id == fields[2] }),
       let c = Int(fields[3]), let r = Int(fields[4]), let s = Int(fields[5])
     else { return nil }
+    let parsedState = MachineState.parse(fields[1])
     let ros = fields.count > 6 ? fields[6] == "1" : false
     let nest = fields.count > 7 ? fields[7] == "1" : false
     let mnt = fields.count > 8 ? (MountMode(rawValue: fields[8]) ?? .none) : .none
@@ -146,10 +177,11 @@ struct Machine: Identifiable {
     let gPort = fields.count > 13 ? (Int(fields[13]) ?? 0) : 0
     let de = fields.count > 14 ? (DesktopEnvironment(rawValue: fields[14]) ?? .xfce) : .xfce
     (
-      id, status, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns, gui, guiPort,
-      desktopEnv
+      id, status, state, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns, gui,
+      guiPort, desktopEnv, diagnostic
     ) = (
-      fields[0], fields[1], d, c, r, s, ros, nest, mnt, sh, port, dnsVal, guiFlag, gPort, de
+      fields[0], parsedState.rawValue, parsedState, d, c, r, s, ros, nest, mnt, sh, port, dnsVal,
+      guiFlag, gPort, de, nil
     )
   }
 }
@@ -160,49 +192,71 @@ enum Engine {
     _ args: [String], env: [String: String] = [:],
     onLine: (@MainActor @Sendable (String) -> Void)? = nil
   ) async throws -> String {
-    try await Task.detached(priority: .userInitiated) {
-      let task = Process()
-      let pipe = Pipe()
-      task.executableURL = url
-      task.arguments = args
-      if !env.isEmpty {
-        task.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
-      }
-      task.standardOutput = pipe
-      task.standardError = pipe
-      task.standardInput = FileHandle.nullDevice
-      try task.run()
-      try? pipe.fileHandleForWriting.close()
-      var log = ""
-      var pending = Data()
-      while true {
-        let part = pipe.fileHandleForReading.availableData
-        if part.isEmpty { break }
-        log += String(decoding: part, as: UTF8.self)
-        if let onLine {
-          pending.append(part)
-          while let split = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
-            let line = String(decoding: pending[..<split], as: UTF8.self)
-            pending.removeSubrange(...split)
-            if !line.isEmpty { await onLine(line) }
-          }
-          if log.count > 32000 { log = String(log.suffix(16000)) }
+    let task = Process()
+    return try await withTaskCancellationHandler {
+      try await Task.detached(priority: .userInitiated) {
+        let pipe = Pipe()
+        task.executableURL = url
+        task.arguments = args
+        if !env.isEmpty {
+          task.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
         }
+        task.standardOutput = pipe
+        task.standardError = pipe
+        task.standardInput = FileHandle.nullDevice
+        try task.run()
+        try? pipe.fileHandleForWriting.close()
+        var log = ""
+        var pending = Data()
+        while true {
+          if Task.isCancelled {
+            if task.isRunning { task.terminate() }
+            throw CancellationError()
+          }
+          let part = pipe.fileHandleForReading.availableData
+          if part.isEmpty { break }
+          log += String(decoding: part, as: UTF8.self)
+          if let onLine {
+            pending.append(part)
+            while let split = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
+              let line = String(decoding: pending[..<split], as: UTF8.self)
+              pending.removeSubrange(...split)
+              if !line.isEmpty { await onLine(line) }
+            }
+            if log.count > 32000 { log = String(log.suffix(16000)) }
+          }
+        }
+        if Task.isCancelled {
+          if task.isRunning { task.terminate() }
+          throw CancellationError()
+        }
+        if let onLine, !pending.isEmpty { await onLine(String(decoding: pending, as: UTF8.self)) }
+        task.waitUntilExit()
+        if Task.isCancelled { throw CancellationError() }
+        guard task.terminationStatus == 0 else {
+          let last = log.split(separator: "\n").suffix(4).joined(separator: "\n")
+          throw NSError(
+            domain: "MAC-SL", code: Int(task.terminationStatus),
+            userInfo: [
+              NSLocalizedDescriptionKey: last.isEmpty
+                ? "The Linux runtime exited unexpectedly." : String(last.suffix(1200))
+            ])
+        }
+        return log
+      }.value
+    } onCancel: {
+      if task.isRunning {
+        task.terminate()
       }
-      if let onLine, !pending.isEmpty { await onLine(String(decoding: pending, as: UTF8.self)) }
-      task.waitUntilExit()
-      guard task.terminationStatus == 0 else {
-        let last = log.split(separator: "\n").suffix(4).joined(separator: "\n")
-        throw NSError(
-          domain: "MAC-SL", code: Int(task.terminationStatus),
-          userInfo: [
-            NSLocalizedDescriptionKey: last.isEmpty
-              ? "The Linux runtime exited unexpectedly." : String(last.suffix(1200))
-          ])
-      }
-      return log
-    }.value
+    }
   }
+}
+
+enum WorkspacePage: Hashable {
+  case newMachine
+  case ssh
+  case devopsLabs(String?)
+  case cyberSecLabs(String?)
 }
 
 @MainActor final class Workspace: ObservableObject {
@@ -218,12 +272,29 @@ enum Engine {
   @Published var dialog: Confirmation?
   @Published var editing: Machine?
   @Published var cloning: Machine?
+  @Published var sshPreview: Machine?
+  @Published var labsSheet = false
+  @Published var defaultMachine: String?
   @Published var sshSheet = false
+  @Published var page: WorkspacePage = .newMachine
   @Published var settings = false
   @Published var benchmark = false
   @Published var notice: String?
   @Published var refreshing = false
   private var noticeTask: Task<Void, Never>?
+  private var activeJobTask: Task<Void, Never>?
+  func cancelActivity() {
+    guard let job = busy else { return }
+    activeJobTask?.cancel()
+    activeJobTask = nil
+    let name = job.name
+    busy = nil
+    minimized = false
+    Task {
+      await refresh()
+      notify("Cancelled \(name)")
+    }
+  }
   func notify(_ message: String) {
     noticeTask?.cancel()
     notice = message
@@ -247,7 +318,23 @@ enum Engine {
     defer { refreshing = false }
     do {
       let list = try await Engine.run(["list"])
-      machines = list.split(separator: "\n").compactMap(Machine.init)
+      var parsed = list.split(separator: "\n").compactMap(Machine.init)
+      for i in parsed.indices where parsed[i].state == .failed {
+        if let stOut = try? await Engine.run(["status", parsed[i].id]) {
+          let parts = stOut.trimmingCharacters(in: .whitespacesAndNewlines).split(
+            separator: "\t", maxSplits: 1)
+          if parts.count == 2 {
+            parsed[i].diagnostic = String(parts[1])
+          }
+        }
+      }
+      machines = parsed
+      if let def = try? await Engine.run(["default"]) {
+        let trimmed = def.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaultMachine = trimmed.isEmpty ? nil : trimmed
+      } else {
+        defaultMachine = nil
+      }
       let live = Set(machines.filter(\.running).map(\.id))
       for tab in tabs.filter({ $0.remote == nil && !live.contains($0.machine) }) { close(tab) }
       if loaded, active?.remote == nil, let selected,
@@ -265,10 +352,32 @@ enum Engine {
       }
     } catch { self.error = error.localizedDescription }
   }
+  func setDefault(_ name: String) {
+    Task {
+      do {
+        _ = try await Engine.run(["default", name])
+        defaultMachine = name
+        notify("\(name) set as default VM")
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }
+  }
+  func openPage(_ target: WorkspacePage) {
+    selected = nil
+    current = nil
+    page = target
+  }
   func select(_ name: String?) {
     if selected != name {
       selected = name
-      if let name { UserDefaults.standard.set(name, forKey: "lastMachine") }
+      if let name {
+        UserDefaults.standard.set(name, forKey: "lastMachine")
+      } else {
+        page = .newMachine
+      }
+    } else if name == nil {
+      page = .newMachine
     }
     current = tabs.first { $0.machine == name }?.id
   }
@@ -432,15 +541,17 @@ enum Engine {
     minimized = false
     notice = nil
     busy = Activity(name: name, title: title, stages: stages)
-    Task {
+    activeJobTask = Task {
       defer {
         busy = nil
         minimized = false
+        activeJobTask = nil
       }
       let monitor = Task { await observeDownload(name) }
       defer { monitor.cancel() }
       do {
         if let create { try await track(["create", name] + create) }
+        try Task.checkCancellation()
         if stages.contains(.stop) {
           busy?.advance(.stop)
           try await track(["stop", name])
@@ -460,11 +571,13 @@ enum Engine {
         if stages.contains(.boot) {
           if stages.contains(.image) {
             busy?.advance(.image)
-            try? await track(["prefetch", name])
+            try await track(["prefetch", name])
           } else {
             busy?.advance(.boot)
           }
+          try Task.checkCancellation()
           try await track(["start", name])
+          try Task.checkCancellation()
           busy?.advance(.shell)
           if stages.contains(.desktop) {
             busy?.advance(.desktop)
@@ -476,6 +589,7 @@ enum Engine {
             viewMode[name] = true
           }
         }
+        try Task.checkCancellation()
         busy?.advance(.refresh)
         await refresh()
         if stages.contains(.boot) {
@@ -494,7 +608,13 @@ enum Engine {
               ? "\(name) deleted"
               : action == .reset ? "\(name) factory reset" : "\(name) saved and stopped")
         }
+      } catch is CancellationError {
+        await refresh()
       } catch {
+        if Task.isCancelled {
+          await refresh()
+          return
+        }
         let message = error.localizedDescription
         await refresh()
         if !minimized && machines.contains(where: { $0.id == name }) { select(name) }

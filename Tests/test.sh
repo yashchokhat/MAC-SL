@@ -40,7 +40,7 @@ chmod +x "$dir/limactl"
 HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24
 HOME="$temp" "$dir/msl" create gui-demo ubuntu-24.04 4 4 48 0 0 none default 0 auto 1
 grep -Eq $'\t1\t60[0-9]{2}(\txfce|\tgnome|\tkde)?$|\t1\t61[0-7][0-9](\txfce|\tgnome|\tkde)?$' "$temp/.mac-sl/gui-demo.spec"
-HOME="$temp" "$dir/msl" list | grep -Eq $'^gui-demo\tRunning\t.*\t1\t6[01][0-9]{2}(\txfce|\tgnome|\tkde)?$'
+HOME="$temp" "$dir/msl" list | grep -Eq $'^gui-demo\t(Ready|Running)\t.*\t1\t6[01][0-9]{2}(\txfce|\tgnome|\tkde)?$'
 rm -rf "$temp/.mac-sl/gui-demo.spec" "$temp/.mac-sl/vms/gui-demo"
 if HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24; then exit 1; fi
 expect_failure() { if HOME="$temp" "$dir/msl" "$@"; then echo "Unexpected success" >&2; exit 1; fi; }
@@ -63,7 +63,7 @@ HOME="$temp" "$dir/msl" start demo
 # Verify Rust fast-path list, stats, and prefetch
 echo "$$" > "$temp/.mac-sl/vms/demo/ha.pid"
 fast_list=$(HOME="$temp" "$dir/msl" list)
-echo "$fast_list" | grep -q '^demo	Running	'
+echo "$fast_list" | grep -qE '^demo	(Ready|Running)	'
 fast_stats=$(HOME="$temp" "$dir/msl" stats demo)
 echo "$fast_stats" | grep -Eq '^[0-9]+	[0-9]+	[0-9]+	[0-9]+$'
 batch_stats=$(HOME="$temp" "$dir/msl" stats)
@@ -88,7 +88,7 @@ test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
 test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "49"
 test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
 wait "$dpid"
-swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
+swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Localization,Terminal,Activity,Panels,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"
 # Keep SSH tests local, including on Macs with custom SSH profiles.
 mv "$dir/msl" "$dir/msl-real"
 cat > "$dir/msl" <<'WRAPPER'

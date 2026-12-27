@@ -306,7 +306,7 @@ struct MenuBarPanel: View {
         }
         Button {
           store.showTour = false
-          store.sshSheet = true
+          store.openPage(.ssh)
           bringToFront()
         } label: {
           Label("SSH", systemImage: "server.rack")

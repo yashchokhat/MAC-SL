@@ -44,19 +44,19 @@ struct SlideArtwork: View {
       Circle()
         .fill(
           RadialGradient(
-            colors: [Color.neon.opacity(0.15), Color.neon.opacity(0.03), .clear],
-            center: .center, startRadius: 12, endRadius: size * 0.46))
+            colors: [Color.neon.opacity(0.16), Color.neon.opacity(0.04), .clear],
+            center: .center, startRadius: 0, endRadius: size * 0.48))
       if let image = Self.load(name) {
         Image(nsImage: image)
           .renderingMode(.original)
           .resizable()
           .interpolation(.high)
           .scaledToFit()
-          .frame(width: size * 0.94, height: size * 0.94)
+          .frame(width: size * 0.98, height: size * 0.98)
       }
     }
     .frame(width: size, height: size)
-    .shadow(color: Color.neon.opacity(0.16), radius: 20 * min(1.3, scale), y: 6)
+    .shadow(color: Color.neon.opacity(0.18), radius: 22 * min(1.3, scale), y: 6)
     .accessibilityHidden(true)
   }
 }
@@ -94,6 +94,7 @@ struct TourLayout {
 
 struct Tour: View {
   @ObservedObject var store: Workspace
+  @ObservedObject private var l10n = L10n.shared
   @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var loading = true
   @ViewState private var page = 0
@@ -107,8 +108,8 @@ struct Tour: View {
       "Built specifically for Apple Silicon with full per-machine isolation, editable hardware limits, and native macOS ergonomics."
     ),
     (
-      "Under the hood", "Where Rust helps",
-      "A zero-dependency Rust engine guards every runtime command while Apple’s Virtualization.framework runs Linux at native speed."
+      "Under the hood", "Powered by Rust & Apple Silicon",
+      "A zero-dependency Rust engine guards every operation while Apple’s Virtualization.framework runs ARM64 Linux at near-native speed."
     ),
     (
       "Workspace", "One tab per task",
@@ -307,17 +308,17 @@ struct Tour: View {
     case 2:
       VStack(spacing: 11 * s) {
         specRow(
-          "macwindow", "SwiftUI + AppKit Desktop",
-          "Auto-healing 60 FPS GUI + CLI desktops, detachable windows, 60 FPS VT100 terminal, and native macOS controls.",
-          "UI LAYER", s)
+          "shield.checkered", "Isolated Linux Workspaces",
+          "Dedicated per-VM disks, private SSH-tunneled desktops, local checkpoints, and scoped DevOps labs.",
+          "ISOLATION", s)
         specRow(
           "gearshape.2", "Zero-Dependency Rust Engine (msl)",
           "<1 ms fast-path, XNU telemetry, 4-way parallel SHA-256 downloads, and strict security validation.",
-          "SECURITY", s)
+          "RUST CORE", s)
         specRow(
-          "cpu", "Lima + Apple Virtualization",
-          "Boots native ARM64 Linux kernels directly on Apple Silicon with optional Rosetta x86_64.",
-          "RUNTIME", s)
+          "cpu", "Apple Silicon Virtualization",
+          "Hardware-accelerated ARM64 Linux via Apple’s Virtualization.framework with Rosetta x86_64 and nested KVM.",
+          "HYPERVISOR", s)
       }
 
     case 3:
@@ -427,7 +428,7 @@ struct Tour: View {
         Button {
           go(page - 1)
         } label: {
-          Label("Back", systemImage: "arrow.left").font(.system(size: 14.5 * k, weight: .medium))
+          Label(l10n.t("back"), systemImage: "arrow.left").font(.system(size: 14.5 * k, weight: .medium))
             .padding(.horizontal, 18 * k).frame(height: 42 * k).navigationGlass(22 * k)
         }
         .keyboardShortcut(.leftArrow, modifiers: []).disabled(page == 0).opacity(page == 0 ? 0 : 1)
@@ -436,7 +437,7 @@ struct Tour: View {
           if last { store.finishTour() } else { go(page + 1) }
         } label: {
           HStack(spacing: 10 * k) {
-            Text(last ? "Get started" : "Continue")
+            Text(last ? l10n.t("get_started") : l10n.t("continue"))
             Image(systemName: "arrow.right")
           }
         }.buttonStyle(MainButton(scale: min(1.15, k))).keyboardShortcut(.defaultAction)
@@ -448,9 +449,7 @@ struct Tour: View {
     let s = min(1.2, k)
     return VStack(spacing: 28 * s) {
       BrandLogo(width: 156 * s)
-      ProgressView()
-        .progressViewStyle(.circular)
-        .controlSize(.regular)
+      LoadingSpinner()
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color.black.ignoresSafeArea())
@@ -479,7 +478,7 @@ struct Tour: View {
               Brand(scale: min(1.18, k))
               Spacer()
               if !last {
-                Button("Skip intro") { store.finishTour() }.font(
+                Button(l10n.t("skip_intro")) { store.finishTour() }.font(
                   .system(size: 14 * min(1.18, k), weight: .medium)
                 )
                 .padding(.horizontal, 18 * min(1.18, k)).frame(height: 38 * min(1.18, k))

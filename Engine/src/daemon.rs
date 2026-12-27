@@ -1,91 +1,472 @@
 // Persistent zero-spawn Rust control daemon (`msl daemon` / `msl query`) over a local
-// Unix domain socket (`~/.mac-sl/msl.sock`) for <0.1ms desktop UI queries.
+// Unix domain socket (`~/.mac-sl/msl.sock`) for <0.1ms desktop UI queries and
+// single-owner per-VM lifecycle coordination (Starting / Ready / Stopping / Stopped / Failed).
 use crate::{dir_size, fastpath, valid, CATALOG_OUTPUT};
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
-fn collect_list(root: &Path, home: &Path) -> String {
-    let mut rows = Vec::new();
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
-                continue;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleState {
+    Starting,
+    Ready,
+    Stopping,
+    Stopped,
+    Failed,
+}
+
+impl LifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting",
+            Self::Ready => "Ready",
+            Self::Stopping => "Stopping",
+            Self::Stopped => "Stopped",
+            Self::Failed => "Failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "Starting" => Some(Self::Starting),
+            "Ready" | "Running" => Some(Self::Ready),
+            "Stopping" => Some(Self::Stopping),
+            "Stopped" => Some(Self::Stopped),
+            "Failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Strips credential-like substrings, collapses newlines, and caps diagnostic length.
+pub fn sanitize_diagnostic(raw: &str) -> String {
+    let mut parts = Vec::new();
+    for line in raw.lines() {
+        let lower = line.to_ascii_lowercase();
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if lower.contains("password")
+            || lower.contains("passwd")
+            || lower.contains("macsl_gui_pass")
+            || lower.contains("authorization:")
+            || lower.contains("secret=")
+            || lower.contains("token=")
+            || lower.contains("private key")
+            || lower.contains("begin openssh")
+            || lower.contains("identityfile")
+        {
+            continue;
+        }
+        parts.push(trimmed);
+    }
+    let joined = parts.join(" · ").replace(['\t', '\r', '\n'], " ");
+    if joined.chars().count() > 240 {
+        let mut out: String = joined.chars().take(237).collect();
+        out.push_str("...");
+        out
+    } else {
+        joined
+    }
+}
+
+fn state_path(root: &Path, name: &Path) -> PathBuf {
+    root.join(format!("{}.state", name.to_string_lossy()))
+}
+
+pub fn save_state(root: &Path, name: &str, state: LifecycleState, diagnostic: &str) {
+    let path = state_path(root, Path::new(name));
+    let clean = sanitize_diagnostic(diagnostic);
+    let content = if clean.is_empty() {
+        format!("{}\n", state.as_str())
+    } else {
+        format!("{}\t{clean}\n", state.as_str())
+    };
+    let _ = fs::write(path, content);
+}
+
+pub fn load_state(root: &Path, name: &str) -> Option<(LifecycleState, String)> {
+    let path = state_path(root, Path::new(name));
+    if path.is_symlink() {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let line = text.lines().next()?;
+    if let Some((st, diag)) = line.split_once('\t') {
+        Some((LifecycleState::parse(st)?, sanitize_diagnostic(diag)))
+    } else {
+        Some((LifecycleState::parse(line)?, String::new()))
+    }
+}
+
+pub fn clear_state(root: &Path, name: &str) {
+    let _ = fs::remove_file(state_path(root, Path::new(name)));
+}
+
+/// Reconciles persisted lifecycle state against actual runtime processes.
+/// Never marks a VM Ready unless the runtime reports it running (and live checks pass).
+pub fn reconcile_status(root: &Path, home: &Path, name: &str) -> (LifecycleState, String) {
+    let vm_dir = home.join(name);
+    match fastpath::fast_vm_status(&vm_dir) {
+        Some("Running") => {
+            if let Some((LifecycleState::Stopping, _)) = load_state(root, name) {
+                return (LifecycleState::Stopping, String::new());
             }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !valid(stem) {
-                continue;
-            }
-            let vm_dir = home.join(stem);
-            if let Some(status) = fastpath::fast_vm_status(&vm_dir) {
-                if let Ok(spec) = fs::read_to_string(&path) {
-                    rows.push(format!("{stem}\t{status}\t{}", spec.trim()));
+            (LifecycleState::Ready, String::new())
+        }
+        Some("Stopped") => match load_state(root, name) {
+            Some((LifecycleState::Starting, _)) => (LifecycleState::Starting, String::new()),
+            Some((LifecycleState::Failed, diag)) => (LifecycleState::Failed, diag),
+            _ => (LifecycleState::Stopped, String::new()),
+        },
+        _ => match load_state(root, name) {
+            Some((st, diag)) => (st, diag),
+            None => (LifecycleState::Stopped, String::new()),
+        },
+    }
+}
+
+/// Waits until the guest actually accepts and executes a real command (`true`) over SSH.
+/// If `ssh.config` is not present (e.g., isolated mock test environment), returns Ok immediately.
+pub fn wait_for_guest_ready(vm_dir: &Path, name: &str, timeout: Duration) -> Result<(), String> {
+    if !vm_dir.join("ssh.config").is_file() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + timeout;
+    let probe_args = vec!["true".to_string()];
+    let mut last_err = String::from("Guest did not respond to SSH readiness probe.");
+    while Instant::now() < deadline {
+        if let Some(mut cmd) = fastpath::direct_ssh_command(vm_dir, name, &probe_args) {
+            match cmd.output() {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr);
+                    let clean = sanitize_diagnostic(&msg);
+                    if !clean.is_empty() {
+                        last_err = clean;
+                    }
+                }
+                Err(e) => {
+                    last_err = sanitize_diagnostic(&e.to_string());
                 }
             }
         }
+        thread::sleep(Duration::from_millis(400));
     }
-    rows.sort();
-    if rows.is_empty() {
-        String::new()
-    } else {
-        let mut out = rows.join("\n");
-        out.push('\n');
+    Err(format!(
+        "Timed out waiting for Linux guest readiness: {last_err}"
+    ))
+}
+
+type Waiter = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
+
+struct InFlight {
+    state: LifecycleState,
+    waiter: Waiter,
+}
+
+struct Coordinator {
+    root: PathBuf,
+    home: PathBuf,
+    cache_dir: PathBuf,
+    bin: PathBuf,
+    in_flight: Mutex<HashMap<String, InFlight>>,
+    shutdown: AtomicBool,
+}
+
+fn wait_on(waiter: &Waiter) -> Result<(), String> {
+    let (lock, cvar) = &**waiter;
+    let mut guard = lock
+        .lock()
+        .map_err(|_| "Daemon lock poisoned".to_string())?;
+    while guard.is_none() {
+        guard = cvar
+            .wait(guard)
+            .map_err(|_| "Daemon lock poisoned".to_string())?;
+    }
+    guard.clone().unwrap_or(Ok(()))
+}
+
+fn finish_waiter(waiter: &Waiter, result: Result<(), String>) {
+    let (lock, cvar) = &**waiter;
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(result);
+        cvar.notify_all();
+    }
+}
+
+impl Coordinator {
+    fn run_limactl(&self, args: &[&str]) -> Result<(), String> {
+        let out = Command::new(&self.bin)
+            .env("LIMA_HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env_remove("LIMA_TEMPLATES_PATH")
+            .env_remove("SSH")
+            .current_dir(&self.root)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Failed to invoke runtime: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let clean = sanitize_diagnostic(&stderr);
+            return Err(if clean.is_empty() {
+                "Runtime operation failed.".into()
+            } else {
+                clean
+            });
+        }
+        Ok(())
+    }
+
+    fn current_status(&self, name: &str) -> (LifecycleState, String) {
+        if let Ok(map) = self.in_flight.lock() {
+            if let Some(op) = map.get(name) {
+                return (op.state, String::new());
+            }
+        }
+        reconcile_status(&self.root, &self.home, name)
+    }
+
+    fn start_vm(&self, name: &str) -> Result<(), String> {
+        let vm_dir = self.home.join(name);
+        if !vm_dir.join("lima.yaml").is_file() {
+            return Err("Cannot verify the MAC-SL machine.".into());
+        }
+        // Coalesce duplicate concurrent starts into one operation.
+        let waiter = {
+            let mut map = self
+                .in_flight
+                .lock()
+                .map_err(|_| "Daemon lock poisoned".to_string())?;
+            if let Some(op) = map.get(name) {
+                if op.state == LifecycleState::Starting {
+                    let w = op.waiter.clone();
+                    drop(map);
+                    return wait_on(&w);
+                }
+                return Err("Machine is currently stopping. Try again in a moment.".into());
+            }
+            if matches!(fastpath::fast_vm_status(&vm_dir), Some("Running"))
+                && wait_for_guest_ready(&vm_dir, name, Duration::from_secs(5)).is_ok()
+            {
+                save_state(&self.root, name, LifecycleState::Ready, "");
+                return Ok(());
+            }
+            let w: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
+            map.insert(
+                name.to_string(),
+                InFlight {
+                    state: LifecycleState::Starting,
+                    waiter: w.clone(),
+                },
+            );
+            w
+        };
+        save_state(&self.root, name, LifecycleState::Starting, "");
+        let res = self
+            .run_limactl(&["start", "-y", name])
+            .and_then(|()| wait_for_guest_ready(&vm_dir, name, Duration::from_secs(60)));
+        match &res {
+            Ok(()) => save_state(&self.root, name, LifecycleState::Ready, ""),
+            Err(err) => save_state(&self.root, name, LifecycleState::Failed, err),
+        }
+        if let Ok(mut map) = self.in_flight.lock() {
+            map.remove(name);
+        }
+        finish_waiter(&waiter, res.clone());
+        res
+    }
+
+    fn stop_vm(&self, name: &str) -> Result<(), String> {
+        let vm_dir = self.home.join(name);
+        if !vm_dir.join("lima.yaml").is_file() {
+            return Err("Cannot verify the MAC-SL machine.".into());
+        }
+        let waiter = {
+            let mut map = self
+                .in_flight
+                .lock()
+                .map_err(|_| "Daemon lock poisoned".to_string())?;
+            if let Some(op) = map.get(name) {
+                if op.state == LifecycleState::Stopping {
+                    let w = op.waiter.clone();
+                    drop(map);
+                    return wait_on(&w);
+                }
+                return Err(
+                    "Machine is currently starting. Wait until ready before stopping.".into(),
+                );
+            }
+            let w: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
+            map.insert(
+                name.to_string(),
+                InFlight {
+                    state: LifecycleState::Stopping,
+                    waiter: w.clone(),
+                },
+            );
+            w
+        };
+        save_state(&self.root, name, LifecycleState::Stopping, "");
+        let res = self.run_limactl(&["stop", "-y", name]);
+        match &res {
+            Ok(()) => save_state(&self.root, name, LifecycleState::Stopped, ""),
+            Err(err) => save_state(&self.root, name, LifecycleState::Failed, err),
+        }
+        if let Ok(mut map) = self.in_flight.lock() {
+            map.remove(name);
+        }
+        finish_waiter(&waiter, res.clone());
+        res
+    }
+
+    fn restart_vm(&self, name: &str) -> Result<(), String> {
+        let (st, _) = self.current_status(name);
+        if st != LifecycleState::Stopped && st != LifecycleState::Failed {
+            self.stop_vm(name)?;
+        }
+        self.start_vm(name)
+    }
+
+    fn collect_list(&self) -> String {
+        let mut rows = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !valid(stem) {
+                    continue;
+                }
+                let vm_dir = self.home.join(stem);
+                if !vm_dir.join("lima.yaml").is_file() {
+                    continue;
+                }
+                let (state, _diag) = self.current_status(stem);
+                if let Ok(spec) = fs::read_to_string(&path) {
+                    rows.push(format!("{stem}\t{}\t{}", state.as_str(), spec.trim()));
+                }
+            }
+        }
+        rows.sort();
+        if rows.is_empty() {
+            String::new()
+        } else {
+            let mut out = rows.join("\n");
+            out.push('\n');
+            out
+        }
+    }
+
+    fn collect_stats(&self) -> String {
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if valid(stem) {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        let mut out = String::new();
+        for name in names {
+            if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&self.home.join(&name)) {
+                use std::fmt::Write;
+                let _ = writeln!(out, "{name}\t{pid}\t{rss}\t{cpu_ns}\t{threads}");
+            }
+        }
         out
     }
-}
 
-fn collect_stats(root: &Path, home: &Path) -> String {
-    let mut names = Vec::new();
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
-                continue;
+    fn collect_info(&self) -> String {
+        let vm_bytes = dir_size(&self.home);
+        let cache_bytes = dir_size(&self.cache_dir);
+        let specs = fs::read_dir(&self.root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("spec"))
+            .count();
+        format!(
+            "{}\t{}\t{}\t{}\n",
+            env!("CARGO_PKG_VERSION"),
+            specs,
+            vm_bytes,
+            cache_bytes
+        )
+    }
+
+    fn handle_command(&self, line: &str) -> (Vec<u8>, bool) {
+        let mut parts = line.split_whitespace();
+        let cmd = parts.next().unwrap_or("");
+        match cmd {
+            "ping" => (b"PONG\n".to_vec(), false),
+            "catalog" => (CATALOG_OUTPUT.to_vec(), false),
+            "list" => (self.collect_list().into_bytes(), false),
+            "stats" => (self.collect_stats().into_bytes(), false),
+            "info" => (self.collect_info().into_bytes(), false),
+            "status" => {
+                let Some(name) = parts.next().filter(|n| valid(n)) else {
+                    return (b"ERR\tInvalid machine name\n".to_vec(), false);
+                };
+                let (st, diag) = self.current_status(name);
+                let out = if diag.is_empty() {
+                    format!("{}\n", st.as_str())
+                } else {
+                    format!("{}\t{diag}\n", st.as_str())
+                };
+                (out.into_bytes(), false)
             }
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if valid(stem) {
-                    names.push(stem.to_string());
+            "start" | "stop" | "restart" => {
+                let Some(name) = parts.next().filter(|n| valid(n)) else {
+                    return (b"ERR\tInvalid machine name\n".to_vec(), false);
+                };
+                let res = match cmd {
+                    "start" => self.start_vm(name),
+                    "stop" => self.stop_vm(name),
+                    _ => self.restart_vm(name),
+                };
+                match res {
+                    Ok(()) => (b"OK\n".to_vec(), false),
+                    Err(err) => (
+                        format!("ERR\t{}\n", sanitize_diagnostic(&err)).into_bytes(),
+                        false,
+                    ),
                 }
             }
+            "shutdown" => {
+                self.shutdown.store(true, Ordering::SeqCst);
+                (b"BYE\n".to_vec(), true)
+            }
+            _ => (b"ERR\tUnknown daemon command\n".to_vec(), false),
         }
     }
-    names.sort();
-    let mut out = String::new();
-    for name in names {
-        if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&home.join(&name)) {
-            use std::fmt::Write;
-            let _ = writeln!(out, "{name}\t{pid}\t{rss}\t{cpu_ns}\t{threads}");
-        }
-    }
-    out
-}
-
-fn collect_info(root: &Path, home: &Path, cache_dir: &Path) -> String {
-    let vm_bytes = dir_size(home);
-    let cache_bytes = dir_size(cache_dir);
-    let specs = fs::read_dir(root)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("spec"))
-        .count();
-    format!(
-        "{}\t{}\t{}\t{}\n",
-        env!("CARGO_PKG_VERSION"),
-        specs,
-        vm_bytes,
-        cache_bytes
-    )
 }
 
 pub fn serve(root: &Path, home: &Path, cache_dir: &Path) -> Result<(), String> {
@@ -96,10 +477,25 @@ pub fn serve(root: &Path, home: &Path, cache_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Cannot bind msl daemon socket: {e}"))?;
     let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
 
+    let bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("limactl")))
+        .unwrap_or_else(|| PathBuf::from("limactl"));
+
+    let coord = Arc::new(Coordinator {
+        root: root.to_path_buf(),
+        home: home.to_path_buf(),
+        cache_dir: cache_dir.to_path_buf(),
+        bin,
+        in_flight: Mutex::new(HashMap::new()),
+        shutdown: AtomicBool::new(false),
+    });
+
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
             continue;
         };
+        let c = coord.clone();
         let mut reader = BufReader::new(match stream.try_clone() {
             Ok(s) => s,
             Err(_) => continue,
@@ -108,31 +504,37 @@ pub fn serve(root: &Path, home: &Path, cache_dir: &Path) -> Result<(), String> {
         if reader.read_line(&mut line).is_err() {
             continue;
         }
-        let cmd = line.trim();
-        let should_exit = cmd == "shutdown";
-        let response = match cmd {
-            "ping" => b"PONG\n".to_vec(),
-            "catalog" => CATALOG_OUTPUT.to_vec(),
-            "list" => collect_list(root, home).into_bytes(),
-            "stats" => collect_stats(root, home).into_bytes(),
-            "info" => collect_info(root, home, cache_dir).into_bytes(),
-            "shutdown" => b"BYE\n".to_vec(),
-            _ => b"ERR\tUnknown daemon command\n".to_vec(),
-        };
-        let _ = stream.write_all(&response);
-        let _ = stream.flush();
-        if should_exit {
+        let trimmed = line.trim().to_string();
+        if trimmed == "shutdown" {
+            let (resp, _) = c.handle_command(&trimmed);
+            let _ = stream.write_all(&resp);
+            let _ = stream.flush();
             break;
         }
+        thread::spawn(move || {
+            let (response, _) = c.handle_command(&trimmed);
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+        });
     }
     let _ = fs::remove_file(&sock_path);
     Ok(())
 }
 
 pub fn query(root: &Path, command: &str) -> Result<String, String> {
+    let verb = command.split_whitespace().next().unwrap_or("");
     if !matches!(
-        command,
-        "ping" | "catalog" | "list" | "stats" | "info" | "shutdown"
+        verb,
+        "ping"
+            | "catalog"
+            | "list"
+            | "stats"
+            | "info"
+            | "status"
+            | "start"
+            | "stop"
+            | "restart"
+            | "shutdown"
     ) {
         return Err("Unsupported daemon query command.".into());
     }
@@ -150,10 +552,32 @@ pub fn query(root: &Path, command: &str) -> Result<String, String> {
     Ok(resp)
 }
 
+/// Sends a lifecycle command (`start`, `stop`, `restart`) to the live daemon if present.
+/// Returns `None` when no daemon socket is running so callers can fall back to standalone mode.
+pub fn try_lifecycle(root: &Path, action: &str, name: &str) -> Option<Result<(), String>> {
+    let sock_path = root.join("msl.sock");
+    if !sock_path.exists() {
+        return None;
+    }
+    let cmd = format!("{action} {name}");
+    match query(root, &cmd) {
+        Ok(resp) => {
+            let trimmed = resp.trim();
+            if trimmed == "OK" {
+                Some(Ok(()))
+            } else if let Some(msg) = trimmed.strip_prefix("ERR\t") {
+                Some(Err(msg.to_string()))
+            } else {
+                Some(Err(sanitize_diagnostic(trimmed)))
+            }
+        }
+        Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{thread, time::Duration};
 
     #[test]
     fn daemon_serves_ping_catalog_and_info_over_unix_socket() {
@@ -169,7 +593,6 @@ mod tests {
         let c = cache.clone();
         let handle = thread::spawn(move || serve(&r, &h, &c));
 
-        // Wait briefly for socket bind
         for _ in 0..40 {
             if root.join("msl.sock").exists() {
                 break;
@@ -187,5 +610,56 @@ mod tests {
         handle.join().unwrap().unwrap();
         assert!(!root.join("msl.sock").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitize_diagnostic_redacts_secrets_and_truncates() {
+        let raw = "boot ok\npassword=supersecret\nMACSL_GUI_PASS=abc\nAuthorization: Bearer xyz\ntimeout waiting for guest";
+        let clean = sanitize_diagnostic(raw);
+        assert!(clean.contains("boot ok"));
+        assert!(clean.contains("timeout waiting for guest"));
+        assert!(!clean.contains("supersecret"));
+        assert!(!clean.contains("abc"));
+        assert!(!clean.contains("xyz"));
+
+        let long = "x".repeat(400);
+        let truncated = sanitize_diagnostic(&long);
+        assert!(truncated.chars().count() <= 240);
+        assert!(truncated.ends_with("..."));
+    }
+
+    #[test]
+    fn lifecycle_reconciles_running_and_preserves_failed_diagnostic() {
+        let root = std::env::temp_dir().join(format!("macsl-state-{}", std::process::id()));
+        let home = root.join("vms");
+        let vm_dir = home.join("lab");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&vm_dir).unwrap();
+        fs::write(vm_dir.join("lima.yaml"), "").unwrap();
+
+        save_state(&root, "lab", LifecycleState::Failed, "SSH timeout");
+        let (st, diag) = reconcile_status(&root, &home, "lab");
+        assert_eq!(st, LifecycleState::Failed);
+        assert_eq!(diag, "SSH timeout");
+
+        // Simulate running hostagent process
+        fs::write(vm_dir.join("ha.pid"), format!("{}\n", std::process::id())).unwrap();
+        let (st2, _) = reconcile_status(&root, &home, "lab");
+        assert_eq!(st2, LifecycleState::Ready);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_start_coalescing_uses_single_operation() {
+        let waiter: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
+        let w1 = waiter.clone();
+        let w2 = waiter.clone();
+        let t1 = thread::spawn(move || wait_on(&w1));
+        let t2 = thread::spawn(move || wait_on(&w2));
+        thread::sleep(Duration::from_millis(20));
+        finish_waiter(&waiter, Ok(()));
+        assert!(t1.join().unwrap().is_ok());
+        assert!(t2.join().unwrap().is_ok());
     }
 }
