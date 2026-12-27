@@ -16,7 +16,8 @@ struct Console {
   var savedScreen: [[Cell]]?
   var x = 0, y = 0, savedX = 0, savedY = 0
   var style = Cell()
-  var state = 0, seq = ""
+  var state = 0, seq = "", osc = ""
+  var onOSC: ((String) -> Void)?
   var bytes = [UInt8]()
   var visible = true
   init() { screen = Array(repeating: line, count: rows) }
@@ -70,7 +71,17 @@ struct Console {
     for s in text.unicodeScalars {
       let n = s.value
       if state == 3 {
-        if n == 7 { state = 0 } else if n == 27 { state = 4 }
+        if n == 7 {
+          let payload = osc
+          osc = ""
+          state = 0
+          onOSC?(payload)
+        } else if n == 27 {
+          osc = ""
+          state = 4
+        } else if osc.count < 512 {
+          osc.unicodeScalars.append(s)
+        }
         continue
       }
       if state == 4 {
@@ -87,7 +98,9 @@ struct Console {
         case "[":
           state = 2
           seq = ""
-        case "]", "P": state = 3
+        case "]", "P":
+          state = 3
+          osc = ""
         case "(", ")": state = 4
         case "7":
           savedX = x
@@ -246,20 +259,37 @@ struct Console {
 @MainActor final class Session: ObservableObject, Identifiable {
   let id = UUID(), machine: String, index: Int
   let remote: SSHDestination?
+  let tool: LabTool?
+  let customCommand: String?
   var console = Console()
   private var master: FileHandle?, process: Process?
   private var dirty = false
   @Published var revision = 0
   @Published var ended = false
-  init(machine: String, index: Int, remote: SSHDestination? = nil) {
+  @Published var loadingMessage: String?
+  init(
+    machine: String, index: Int, remote: SSHDestination? = nil, tool: LabTool? = nil,
+    customCommand: String? = nil
+  ) {
     self.remote = remote
+    self.tool = tool
+    self.customCommand = customCommand
     self.machine = machine
     self.index = index
   }
   func connect() {
     disconnect()
     ended = false
+    loadingMessage = tool.map { "Preparing \($0.name)…" }
     console = Console()
+    console.onOSC = { [weak self] payload in
+      guard let self else { return }
+      if payload.hasPrefix("999;LOAD:") {
+        self.loadingMessage = String(payload.dropFirst("999;LOAD:".count))
+      } else if payload == "999;READY" {
+        self.loadingMessage = nil
+      }
+    }
     revision += 1
     var m: Int32 = 0
     var s: Int32 = 0
@@ -271,10 +301,18 @@ struct Console {
     let output = FileHandle(fileDescriptor: m, closeOnDealloc: true)
     let slave = FileHandle(fileDescriptor: s, closeOnDealloc: true)
     let task = Process()
-    task.executableURL = Engine.url
-    task.arguments = remote?.arguments ?? ["tty", machine]
     var env = ProcessInfo.processInfo.environment
-    env["TERM"] = "xterm"
+    if let customCommand {
+      task.executableURL = URL(fileURLWithPath: "/bin/sh")
+      task.arguments = ["-c", customCommand]
+      env["TERM"] = "xterm-256color"
+      env["PATH"] =
+        "/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    } else {
+      task.executableURL = Engine.url
+      task.arguments = remote?.arguments ?? ["tty", machine]
+      env["TERM"] = "xterm"
+    }
     task.environment = env
     task.standardInput = slave
     task.standardOutput = slave
@@ -284,6 +322,7 @@ struct Console {
     task.terminationHandler = { [weak self] p in
       DispatchQueue.main.async {
         guard let self, self.process === p else { return }
+        self.loadingMessage = nil
         self.ended = true
       }
     }
@@ -310,12 +349,21 @@ struct Console {
       }
     } catch {
       console.consume(Data(error.localizedDescription.utf8))
+      loadingMessage = nil
       ended = true
     }
   }
   func clearHistory() {
     console.history.removeAll()
     revision += 1
+  }
+  func clearScreen() {
+    console.screen = Array(repeating: console.line, count: console.rows)
+    console.x = 0
+    console.y = 0
+    console.history.removeAll()
+    revision += 1
+    if !ended { send("\u{0c}") }
   }
   func disconnect() {
     master?.readabilityHandler = nil

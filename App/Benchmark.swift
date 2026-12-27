@@ -90,6 +90,7 @@ private struct SpeedDial: View {
 }
 
 struct BenchmarkPanel: View {
+  var embedded: Bool = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var selectedSuite: BenchSuite? = nil  // nil = All suites
@@ -184,11 +185,11 @@ struct BenchmarkPanel: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    let content = VStack(alignment: .leading, spacing: 16) {
       HStack {
         VStack(alignment: .leading, spacing: 4) {
           Cap("Apple Silicon Benchmarks")
-          Text("Engine & Virtualization").font(.system(size: 24, weight: .bold))
+          Text("Engine & Virtualization").font(.system(size: embedded ? 28 : 24, weight: .bold))
         }
         Spacer()
         HStack(spacing: 7) {
@@ -308,9 +309,22 @@ struct BenchmarkPanel: View {
         }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction)
       }
     }
-    .padding(26)
-    .frame(width: 640)
-    .background(Color.black)
+    Group {
+      if embedded {
+        ScrollView {
+          content
+            .padding(.horizontal, 36)
+            .padding(.vertical, 26)
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
+        }
+      } else {
+        content
+          .padding(26)
+          .frame(width: 640)
+          .background(Color.black)
+      }
+    }
     .preferredColorScheme(.dark)
     .buttonStyle(.plain)
     .tint(Color.neon)

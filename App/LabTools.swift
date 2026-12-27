@@ -1,67 +1,34 @@
 import AppKit
 import SwiftUI
 
-private let hostDockerTarget = "__host_docker__"
+struct ToolLogo: View {
+  let tool: LabTool
+  var size: CGFloat = 34
 
-private enum HostDocker {
-  static let searchPaths = [
-    "/opt/homebrew/bin/docker",
-    "/usr/local/bin/docker",
-    "/Applications/Docker.app/Contents/Resources/bin/docker",
-    "/usr/local/bin/podman",
-    "/opt/homebrew/bin/podman",
-  ]
+  private var accent: Color { Color(hex: tool.accentHex) }
 
-  static func binaryPath() -> String? {
-    searchPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
-  }
-
-  static func run(command: String, onStart: @escaping (Process) -> Void) async -> (
-    ok: Bool, output: String
-  ) {
-    guard binaryPath() != nil else {
-      return (
-        false,
-        "Docker CLI not found on this Mac. Install Docker Desktop (or Podman) to run tools without a VM, or select a running MAC-SL Linux VM."
-      )
-    }
-    return await withCheckedContinuation { continuation in
-      DispatchQueue.global(qos: .userInitiated).async {
-        let proc = Process()
-        let pipe = Pipe()
-        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", command]
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] =
-          "/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        proc.environment = env
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        onStart(proc)
-        do {
-          try proc.run()
-          let data = pipe.fileHandleForReading.readDataToEndOfFile()
-          proc.waitUntilExit()
-          let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
-          continuation.resume(
-            returning: (
-              proc.terminationStatus == 0,
-              text.isEmpty
-                ? (proc.terminationStatus == 0 ? "(Completed with no output)" : "(Exited with code \(proc.terminationStatus))")
-                : text
-            ))
-        } catch {
-          continuation.resume(returning: (false, error.localizedDescription))
-        }
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        .fill(
+          LinearGradient(
+            colors: [accent.opacity(0.24), accent.opacity(0.10)],
+            startPoint: .topLeading, endPoint: .bottomTrailing))
+      RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        .stroke(accent.opacity(0.45), lineWidth: 0.9)
+      if tool.icon.hasPrefix("txt:") {
+        Text(String(tool.icon.dropFirst(4)))
+          .font(.system(size: size * 0.34, weight: .heavy, design: .rounded))
+          .foregroundStyle(accent)
+      } else {
+        Image(systemName: tool.icon)
+          .font(.system(size: size * 0.44, weight: .semibold))
+          .foregroundStyle(accent)
       }
     }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
-}
-
-enum ToolRuntime: String, CaseIterable, Identifiable {
-  case docker = "Docker Container"
-  case native = "Native Linux"
-  var id: String { rawValue }
 }
 
 struct LabTool: Identifiable, Hashable {
@@ -74,6 +41,8 @@ struct LabTool: Identifiable, Hashable {
   let dockerImage: String?
   let defaultArgs: String
   let isCyberSec: Bool
+  let accentHex: Int
+  let icon: String
 
   private static let apkFallback: [String: String] = [
     "lynis": "lynis", "chkrootkit": "chkrootkit", "rkhunter": "rkhunter",
@@ -81,476 +50,1163 @@ struct LabTool: Identifiable, Hashable {
     "nftables": "nftables", "fail2ban": "fail2ban", "strings": "binutils",
     "gdb": "gdb", "strace": "strace", "ltrace": "ltrace",
     "foremost": "foremost", "gpg": "gnupg", "hashcat": "hashcat",
-    "age": "age", "podman": "podman", "kubectx": "kubectx",
-    "vagrant": "vagrant", "make": "make", "just": "just",
-    "gh": "github-cli", "act": "act", "pre-commit": "py3-pre-commit",
-    "htop": "htop", "btop": "btop", "iotop": "iotop",
-    "iftop": "iftop", "ncdu": "ncdu",
+    "age": "age", "arp-scan": "arp-scan", "hping3": "hping3",
+    "podman": "podman", "kubectx": "kubectx", "nerdctl": "nerdctl",
+    "make": "make", "just": "just", "gh": "github-cli", "act": "act",
+    "pre-commit": "py3-pre-commit", "ripgrep": "ripgrep", "fd": "fd",
+    "htop": "htop", "btop": "btop", "iotop": "iotop", "ncdu": "ncdu",
+    "wireguard": "wireguard-tools", "tailscale": "tailscale",
+    "detect-secrets": "py3-pip", "bandit": "py3-bandit", "snyk-iac": "nodejs",
   ]
 
-  func command(runtime: ToolRuntime, args: String, isHostDocker: Bool = false) -> String {
-    let trimmed = args.trimmingCharacters(in: .whitespacesAndNewlines)
-    let suffix = trimmed.isEmpty ? "" : " \(trimmed)"
-    if isHostDocker {
-      if id == "docker" { return "docker\(suffix)" }
-      if id == "docker-compose" { return "docker compose\(suffix)" }
-      if let image = dockerImage {
-        return "docker run --rm \(image)\(suffix)"
-      }
-      let pkg = Self.apkFallback[id] ?? aptPkg
-      let cleanBin = binary.replacingOccurrences(of: "sudo -n ", with: "")
-      let escapedInner = "apk add --no-cache \(pkg) >/dev/null 2>&1 && \(cleanBin)\(suffix)"
-        .replacingOccurrences(of: "'", with: "'\\''")
-      return "docker run --rm alpine:3.21 sh -c '\(escapedInner)'"
-    }
-    if runtime == .docker, let image = dockerImage {
-      return "docker run --rm \(image)\(suffix)"
-    }
-    return "\(binary)\(suffix)"
+  private static func shQuote(_ s: String) -> String {
+    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
   }
 
-  func installCommand() -> String {
-    let pkg = aptPkg
-    return
-      "(command -v apt-get >/dev/null 2>&1 && sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \(pkg)) || "
-      + "(command -v dnf >/dev/null 2>&1 && sudo dnf install -y \(pkg)) || "
-      + "(command -v pacman >/dev/null 2>&1 && sudo pacman -Sy --noconfirm \(pkg)) || "
-      + "(command -v apk >/dev/null 2>&1 && sudo apk add \(pkg))"
+  /// Builds an interactive PTY shell script that runs the tool inside MAC-SL's managed ARM64 VM.
+  func interactiveScript(mslPath: String, vmName: String) -> String {
+    let safeName = name.replacingOccurrences(of: "'", with: "'\\''")
+    let safeCat = category.replacingOccurrences(of: "'", with: "'\\''")
+    let cleanBin = binary.replacingOccurrences(of: "sudo -n ", with: "")
+    let promptBin = (cleanBin.components(separatedBy: " ").last ?? id)
+      .replacingOccurrences(of: "'", with: "")
+      .replacingOccurrences(of: "\"", with: "")
+    let safeDefault = defaultArgs
+      .replacingOccurrences(of: "'", with: "'\\''")
+    let guestScript: String
+    if id == "docker" || id == "docker-compose" {
+      guestScript = """
+        printf '\\033]999;READY\\007'
+        printf '\\033[2mTip: run %s %s or %s --help\\033[0m\\n\\n' '\(promptBin)' '\(safeDefault)' '\(promptBin)'
+        export PS1='\(promptBin) # '
+        exec sh -l
+        """
+    } else if let image = dockerImage {
+      let safeImg = Self.shQuote(image)
+      guestScript = """
+        if ! docker image inspect \(safeImg) >/dev/null 2>&1; then
+          printf '\\033]999;LOAD:Pulling %s image…\\007' '\(safeName)'
+          printf '\\033[2mDownloading %s environment image (first launch only)…\\033[0m\\n' '\(safeName)'
+          docker pull \(safeImg) || exit 1
+          printf '\\n'
+        fi
+        printf '\\033]999;LOAD:Starting %s…\\007' '\(safeName)'
+        if docker run --rm --entrypoint /bin/sh \(safeImg) -c true >/dev/null 2>&1; then
+          printf '\\033]999;READY\\007'
+          printf '\\033[2mTip: run %s %s or %s --help\\033[0m\\n\\n' '\(promptBin)' '\(safeDefault)' '\(promptBin)'
+          exec docker run --rm -it -e TERM=xterm-256color -e PS1='\(promptBin) # ' --entrypoint /bin/sh \(safeImg)
+        else
+          printf '\\033]999;READY\\007'
+          printf '\\033[2mInteractive mode: type args for %s (e.g. %s), "help", "clear", or "exit".\\033[0m\\n\\n' '\(promptBin)' '\(safeDefault)'
+          while true; do
+            printf '\\033[36m%s > \\033[0m' '\(promptBin)'
+            IFS= read -r line || break
+            case "$line" in
+              exit|quit) break ;;
+              clear) printf '\\033[2J\\033[H' ;;
+              help) docker run --rm -it \(safeImg) --help; printf '\\n' ;;
+              "") continue ;;
+              *)
+                # shellcheck disable=SC2086
+                docker run --rm -it \(safeImg) $line
+                printf '\\n'
+                ;;
+            esac
+          done
+        fi
+        """
+    } else {
+      let pkg = Self.apkFallback[id] ?? aptPkg
+      guestScript = """
+        printf '\\033]999;LOAD:Starting %s…\\007' '\(safeName)'
+        exec docker run --rm -it -e TERM=xterm-256color alpine:3.21 sh -c 'apk add --no-cache \(pkg) >/dev/null 2>&1; printf "\\033]999;READY\\007"; printf "\\033[2mTip: run \(promptBin) \(safeDefault) or \(promptBin) --help\\033[0m\\n\\n"; export PS1="\(promptBin) # "; exec sh'
+        """
+    }
+    return """
+      MSL=\(Self.shQuote(mslPath))
+      VM=\(Self.shQuote(vmName))
+      printf '\\033[36;1mMAC-SL\\033[0m · \\033[1m%s\\033[0m \\033[2m(%s)\\033[0m\\n\\n' '\(safeName)' '\(safeCat)'
+      if [ ! -f "$HOME/.mac-sl/vms/$VM/lima.yaml" ]; then
+        printf '\\033]999;LOAD:Preparing isolated environment…\\007'
+        printf '\\033[2mPreparing isolated tool environment (first-time setup)…\\033[0m\\n'
+        "$MSL" create "$VM" docker 2 2 24 || exit 1
+        "$MSL" start "$VM" || exit 1
+      else
+        ST="$("$MSL" status "$VM" 2>/dev/null | cut -f1)"
+        if [ "$ST" != "Running" ] && [ "$ST" != "Ready" ]; then
+          printf '\\033]999;LOAD:Starting isolated environment…\\007'
+          printf '\\033[2mStarting isolated tool environment…\\033[0m\\n'
+          "$MSL" start "$VM" || exit 1
+        fi
+      fi
+      printf '\\033]999;LOAD:Connecting to tool runtime…\\007'
+      READY=0
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        if "$MSL" run "$VM" -- sh -lc 'docker info >/dev/null 2>&1'; then
+          READY=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$READY" != "1" ]; then
+        printf '\\033]999;READY\\007'
+        printf 'Tool environment did not become ready in time. Please retry.\\n'
+        exit 1
+      fi
+      printf '\\033]999;LOAD:Opening %s…\\007' '\(safeName)'
+      exec "$MSL" tty "$VM" sh -lc \(Self.shQuote(guestScript))
+      """
   }
 
   static func catalog(for mode: LabMode) -> [LabTool] {
     mode == .cybersec ? cybersec : devops
   }
 
-  // MARK: - 54 CyberSec Tools (6 categories)
+  // MARK: - 140 CyberSec Tools (9 categories)
   static let cybersec: [LabTool] = [
-    // Network & Recon (10)
+    // Network & Recon (26)
     LabTool(
       id: "nmap", name: "Nmap", category: "Network & Recon",
       summary: "Port scanning & service discovery", binary: "nmap", aptPkg: "nmap",
-      dockerImage: "instrumentisto/nmap", defaultArgs: "-sV 127.0.0.1", isCyberSec: true),
+      dockerImage: "instrumentisto/nmap", defaultArgs: "-sV 127.0.0.1", isCyberSec: true,
+      accentHex: 0x4A90D9, icon: "eye.fill"),
     LabTool(
       id: "masscan", name: "Masscan", category: "Network & Recon",
       summary: "High-speed async TCP port scanner", binary: "masscan", aptPkg: "masscan",
-      dockerImage: "adarnimrod/masscan", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "adarnimrod/masscan", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xE74C3C, icon: "bolt.horizontal.fill"),
     LabTool(
       id: "rustscan", name: "RustScan", category: "Network & Recon",
-      summary: "Fast modern port scanner written in Rust", binary: "rustscan", aptPkg: "rustscan",
+      summary: "Fast modern port scanner in Rust", binary: "rustscan", aptPkg: "rustscan",
       dockerImage: "rustscan/rustscan:2.1.1", defaultArgs: "-a 127.0.0.1 --ulimit 5000",
-      isCyberSec: true),
+      isCyberSec: true, accentHex: 0xF97316, icon: "txt:RS"),
     LabTool(
       id: "netcat", name: "Netcat", category: "Network & Recon",
-      summary: "TCP/UDP socket debugging & banner check", binary: "nc", aptPkg: "netcat-openbsd",
-      dockerImage: "alpine/socat", defaultArgs: "-h", isCyberSec: true),
+      summary: "TCP/UDP socket debugging & banners", binary: "nc", aptPkg: "netcat-openbsd",
+      dockerImage: "alpine/socat", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:NC"),
     LabTool(
       id: "socat", name: "Socat", category: "Network & Recon",
-      summary: "Bidirectional socket relay & tunneling", binary: "socat", aptPkg: "socat",
-      dockerImage: "alpine/socat", defaultArgs: "-V", isCyberSec: true),
+      summary: "Bidirectional socket relay & tunnels", binary: "socat", aptPkg: "socat",
+      dockerImage: "alpine/socat", defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0x14B8A6, icon: "arrow.left.arrow.right"),
     LabTool(
       id: "tcpdump", name: "tcpdump", category: "Network & Recon",
       summary: "CLI packet capture & filter analyzer", binary: "tcpdump", aptPkg: "tcpdump",
-      dockerImage: "nicolaka/netshoot", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "nicolaka/netshoot", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x3B82F6, icon: "waveform.path.ecg"),
     LabTool(
-      id: "tshark", name: "TShark", category: "Network & Recon",
+      id: "tshark", name: "Wireshark / TShark", category: "Network & Recon",
       summary: "Terminal Wireshark protocol analyzer", binary: "tshark", aptPkg: "tshark",
-      dockerImage: "linuxserver/wireshark", defaultArgs: "-v", isCyberSec: true),
+      dockerImage: "linuxserver/wireshark", defaultArgs: "-v", isCyberSec: true,
+      accentHex: 0x1679A7, icon: "txt:WS"),
     LabTool(
       id: "mtr", name: "MTR", category: "Network & Recon",
-      summary: "Combined traceroute & latency monitor", binary: "mtr", aptPkg: "mtr-tiny",
-      dockerImage: "nicolaka/netshoot", defaultArgs: "--report -c 3 127.0.0.1", isCyberSec: true),
+      summary: "Traceroute & latency diagnostics", binary: "mtr", aptPkg: "mtr-tiny",
+      dockerImage: "nicolaka/netshoot", defaultArgs: "--report -c 3 127.0.0.1", isCyberSec: true,
+      accentHex: 0x06B6D4, icon: "point.topleft.down.curvedto.point.bottomright.up"),
     LabTool(
       id: "dig", name: "Dig", category: "Network & Recon",
-      summary: "DNS query & record verification tool", binary: "dig", aptPkg: "dnsutils",
-      dockerImage: "nicolaka/netshoot", defaultArgs: "example.com +short", isCyberSec: true),
+      summary: "DNS query & record verification", binary: "dig", aptPkg: "dnsutils",
+      dockerImage: "nicolaka/netshoot", defaultArgs: "example.com +short", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "globe"),
     LabTool(
       id: "whois", name: "Whois", category: "Network & Recon",
       summary: "Domain & ASN ownership lookup", binary: "whois", aptPkg: "whois",
-      dockerImage: "nicolaka/netshoot", defaultArgs: "example.com", isCyberSec: true),
+      dockerImage: "nicolaka/netshoot", defaultArgs: "example.com", isCyberSec: true,
+      accentHex: 0x64748B, icon: "person.text.rectangle.fill"),
+    LabTool(
+      id: "arp-scan", name: "arp-scan", category: "Network & Recon",
+      summary: "Local LAN host discovery via ARP", binary: "sudo -n arp-scan", aptPkg: "arp-scan",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x38BDF8, icon: "wifi.router.fill"),
+    LabTool(
+      id: "hping3", name: "hping3", category: "Network & Recon",
+      summary: "Packet crafting & firewall testing", binary: "sudo -n hping3", aptPkg: "hping3",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:H3"),
+    LabTool(
+      id: "amass", name: "Amass", category: "Network & Recon",
+      summary: "In-depth attack surface & DNS mapping", binary: "amass", aptPkg: "amass",
+      dockerImage: "caffix/amass", defaultArgs: "enum -h", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "txt:AM"),
+    LabTool(
+      id: "naabu", name: "Naabu", category: "Network & Recon",
+      summary: "Fast SYN/CONNECT port scanner", binary: "naabu", aptPkg: "naabu",
+      dockerImage: "projectdiscovery/naabu", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:NB"),
+    LabTool(
+      id: "dnsx", name: "dnsx", category: "Network & Recon",
+      summary: "Multi-purpose DNS toolkit & resolver", binary: "dnsx", aptPkg: "dnsx",
+      dockerImage: "projectdiscovery/dnsx", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x06B6D4, icon: "txt:DX"),
+    LabTool(
+      id: "asnmap", name: "asnmap", category: "Network & Recon",
+      summary: "Organization to ASN & CIDR mapper", binary: "asnmap", aptPkg: "asnmap",
+      dockerImage: "projectdiscovery/asnmap", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x3B82F6, icon: "network"),
+    LabTool(
+      id: "mapcidr", name: "mapCIDR", category: "Network & Recon",
+      summary: "Slice, aggregate & expand CIDR ranges", binary: "mapcidr", aptPkg: "mapcidr",
+      dockerImage: "projectdiscovery/mapcidr", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x2563EB, icon: "square.stack.3d.up.fill"),
+    LabTool(
+      id: "uncover", name: "Uncover", category: "Network & Recon",
+      summary: "Query internet search engines fast", binary: "uncover", aptPkg: "uncover",
+      dockerImage: "projectdiscovery/uncover", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "magnifyingglass"),
+    LabTool(
+      id: "tlsx", name: "tlsx", category: "Network & Recon",
+      summary: "TLS grabber, SAN & cert inspector", binary: "tlsx", aptPkg: "tlsx",
+      dockerImage: "projectdiscovery/tlsx", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "lock.shield.fill"),
+    LabTool(
+      id: "shuffledns", name: "ShuffleDNS", category: "Network & Recon",
+      summary: "Wrapper for fast DNS bruteforcing", binary: "shuffledns", aptPkg: "shuffledns",
+      dockerImage: "projectdiscovery/shuffledns", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x14B8A6, icon: "txt:SD"),
+    LabTool(
+      id: "zmap", name: "ZMap", category: "Network & Recon",
+      summary: "Internet-scale single-packet scanner", binary: "zmap", aptPkg: "zmap",
+      dockerImage: "secsi/zmap", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:ZM"),
+    LabTool(
+      id: "zeek", name: "Zeek", category: "Network & Recon",
+      summary: "Network security monitor & analyzer", binary: "zeek", aptPkg: "zeek",
+      dockerImage: "zeek/zeek", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x0284C7, icon: "txt:ZK"),
+    LabTool(
+      id: "bettercap", name: "Bettercap", category: "Network & Recon",
+      summary: "Network recon & MITM framework", binary: "bettercap", aptPkg: "bettercap",
+      dockerImage: "bettercap/bettercap", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0xF97316, icon: "antenna.radiowaves.left.and.right"),
+    LabTool(
+      id: "whatweb", name: "WhatWeb", category: "Network & Recon",
+      summary: "Web stack & CMS fingerprinter", binary: "whatweb", aptPkg: "whatweb",
+      dockerImage: "secsi/whatweb", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x22C55E, icon: "txt:WW"),
+    LabTool(
+      id: "fierce", name: "Fierce", category: "Network & Recon",
+      summary: "DNS reconnaissance & zone scanner", binary: "fierce", aptPkg: "fierce",
+      dockerImage: "secsi/fierce", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xD97706, icon: "txt:FC"),
+    LabTool(
+      id: "dnsrecon", name: "DNSRecon", category: "Network & Recon",
+      summary: "DNS enumeration & SRV discovery", binary: "dnsrecon", aptPkg: "dnsrecon",
+      dockerImage: "secsi/dnsrecon", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:DR"),
 
-    // Web & TLS Audit (10)
+    // Web & API Security (26)
     LabTool(
-      id: "nikto", name: "Nikto", category: "Web & TLS Audit",
+      id: "nikto", name: "Nikto", category: "Web & API Security",
       summary: "Web server misconfiguration scanner", binary: "nikto", aptPkg: "nikto",
-      dockerImage: "ghcr.io/sullo/nikto", defaultArgs: "-Version", isCyberSec: true),
+      dockerImage: "ghcr.io/sullo/nikto", defaultArgs: "-Version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:NK"),
     LabTool(
-      id: "gobuster", name: "Gobuster", category: "Web & TLS Audit",
-      summary: "Fast URI, DNS & vhost brute-forcer", binary: "gobuster", aptPkg: "gobuster",
-      dockerImage: "ghcr.io/oj/gobuster", defaultArgs: "version", isCyberSec: true),
+      id: "gobuster", name: "Gobuster", category: "Web & API Security",
+      summary: "URI, DNS & virtual-host discovery", binary: "gobuster", aptPkg: "gobuster",
+      dockerImage: "ghcr.io/oj/gobuster", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x00ADD8, icon: "txt:GB"),
     LabTool(
-      id: "ffuf", name: "ffuf", category: "Web & TLS Audit",
+      id: "ffuf", name: "ffuf", category: "Web & API Security",
       summary: "Fast web fuzzer written in Go", binary: "ffuf", aptPkg: "ffuf",
-      dockerImage: "secsi/ffuf", defaultArgs: "-V", isCyberSec: true),
+      dockerImage: "secsi/ffuf", defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:FF"),
     LabTool(
-      id: "feroxbuster", name: "Feroxbuster", category: "Web & TLS Audit",
+      id: "feroxbuster", name: "Feroxbuster", category: "Web & API Security",
       summary: "Recursive content discovery in Rust", binary: "feroxbuster",
       aptPkg: "feroxbuster", dockerImage: "epi052/feroxbuster", defaultArgs: "--version",
-      isCyberSec: true),
+      isCyberSec: true, accentHex: 0xEA580C, icon: "txt:FX"),
     LabTool(
-      id: "nuclei", name: "Nuclei", category: "Web & TLS Audit",
+      id: "nuclei", name: "Nuclei", category: "Web & API Security",
       summary: "Template-based vulnerability scanner", binary: "nuclei", aptPkg: "nuclei",
-      dockerImage: "projectdiscovery/nuclei", defaultArgs: "-version", isCyberSec: true),
+      dockerImage: "projectdiscovery/nuclei", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "atom"),
     LabTool(
-      id: "httpx", name: "httpx", category: "Web & TLS Audit",
-      summary: "Fast HTTP probing & tech fingerprinting", binary: "httpx", aptPkg: "httpx-toolkit",
-      dockerImage: "projectdiscovery/httpx", defaultArgs: "-version", isCyberSec: true),
+      id: "httpx", name: "httpx", category: "Web & API Security",
+      summary: "HTTP probing & tech fingerprinting", binary: "httpx", aptPkg: "httpx-toolkit",
+      dockerImage: "projectdiscovery/httpx", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "bolt.shield.fill"),
     LabTool(
-      id: "subfinder", name: "Subfinder", category: "Web & TLS Audit",
+      id: "subfinder", name: "Subfinder", category: "Web & API Security",
       summary: "Passive subdomain discovery utility", binary: "subfinder", aptPkg: "subfinder",
-      dockerImage: "projectdiscovery/subfinder", defaultArgs: "-version", isCyberSec: true),
+      dockerImage: "projectdiscovery/subfinder", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0xA855F7, icon: "magnifyingglass.circle.fill"),
     LabTool(
-      id: "testssl", name: "testssl.sh", category: "Web & TLS Audit",
+      id: "katana", name: "Katana", category: "Web & API Security",
+      summary: "Next-gen crawling & spidering engine", binary: "katana", aptPkg: "katana",
+      dockerImage: "projectdiscovery/katana", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0xEC4899, icon: "txt:KT"),
+    LabTool(
+      id: "testssl", name: "testssl.sh", category: "Web & API Security",
       summary: "Deep TLS/SSL cipher & cert auditor", binary: "testssl.sh", aptPkg: "testssl.sh",
-      dockerImage: "drwetter/testssl.sh", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "drwetter/testssl.sh", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "lock.rotation"),
     LabTool(
-      id: "sslyze", name: "SSLyze", category: "Web & TLS Audit",
+      id: "sslyze", name: "SSLyze", category: "Web & API Security",
       summary: "Fast SSL/TLS configuration analyzer", binary: "sslyze", aptPkg: "sslyze",
-      dockerImage: "nablac0d3/sslyze", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "nablac0d3/sslyze", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x22C55E, icon: "checkmark.shield.fill"),
     LabTool(
-      id: "curl-headers", name: "HTTP Headers", category: "Web & TLS Audit",
-      summary: "Inspect security headers via curl", binary: "curl", aptPkg: "curl",
-      dockerImage: "curlimages/curl", defaultArgs: "-sI http://127.0.0.1:8080", isCyberSec: true),
+      id: "owasp-zap", name: "OWASP ZAP", category: "Web & API Security",
+      summary: "Web app baseline security scanner", binary: "zap-baseline.py", aptPkg: "zaproxy",
+      dockerImage: "ghcr.io/zaproxy/zaproxy:stable", defaultArgs: "zap-baseline.py -h",
+      isCyberSec: true, accentHex: 0x00549E, icon: "txt:ZAP"),
+    LabTool(
+      id: "curl-headers", name: "cURL Audit", category: "Web & API Security",
+      summary: "Inspect HTTP security headers", binary: "curl", aptPkg: "curl",
+      dockerImage: "curlimages/curl", defaultArgs: "-sI http://127.0.0.1:8080", isCyberSec: true,
+      accentHex: 0x073551, icon: "curlybraces"),
+    LabTool(
+      id: "sqlmap", name: "SQLMap", category: "Web & API Security",
+      summary: "Automated SQL injection testing tool", binary: "sqlmap", aptPkg: "sqlmap",
+      dockerImage: "paoloo/sqlmap", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xE11D48, icon: "txt:SQL"),
+    LabTool(
+      id: "wpscan", name: "WPScan", category: "Web & API Security",
+      summary: "WordPress security & plugin scanner", binary: "wpscan", aptPkg: "wpscan",
+      dockerImage: "wpscanteam/wpscan", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x21759B, icon: "txt:WP"),
+    LabTool(
+      id: "dalfox", name: "Dalfox", category: "Web & API Security",
+      summary: "Parameter & XSS scanner in Go", binary: "dalfox", aptPkg: "dalfox",
+      dockerImage: "hahwul/dalfox", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:DF"),
+    LabTool(
+      id: "wfuzz", name: "Wfuzz", category: "Web & API Security",
+      summary: "Web app brute-forcer & fuzzer", binary: "wfuzz", aptPkg: "wfuzz",
+      dockerImage: "ghcr.io/xmendez/wfuzz", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xEC4899, icon: "txt:WF"),
+    LabTool(
+      id: "dirsearch", name: "Dirsearch", category: "Web & API Security",
+      summary: "Web path & file brute-forcer", binary: "dirsearch", aptPkg: "dirsearch",
+      dockerImage: "secsi/dirsearch", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "doc.text.magnifyingglass"),
+    LabTool(
+      id: "arjun", name: "Arjun", category: "Web & API Security",
+      summary: "Hidden HTTP parameter discovery", binary: "arjun", aptPkg: "arjun",
+      dockerImage: "secsi/arjun", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "txt:AJ"),
+    LabTool(
+      id: "commix", name: "Commix", category: "Web & API Security",
+      summary: "Command injection testing utility", binary: "commix", aptPkg: "commix",
+      dockerImage: "secsi/commix", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "txt:CX"),
+    LabTool(
+      id: "xsstrike", name: "XSStrike", category: "Web & API Security",
+      summary: "Advanced XSS detection suite", binary: "xsstrike", aptPkg: "xsstrike",
+      dockerImage: "secsi/xsstrike", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xF97316, icon: "txt:XS"),
+    LabTool(
+      id: "gau", name: "gau", category: "Web & API Security",
+      summary: "Fetch known URLs from archives", binary: "gau", aptPkg: "gau",
+      dockerImage: "sxcurity/gau", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x38BDF8, icon: "link"),
+    LabTool(
+      id: "waybackurls", name: "waybackurls", category: "Web & API Security",
+      summary: "Pull historic URLs from Wayback", binary: "waybackurls", aptPkg: "waybackurls",
+      dockerImage: "secsi/waybackurls", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x64748B, icon: "externaldrive.badge.timemachine"),
+    LabTool(
+      id: "hakrawler", name: "Hakrawler", category: "Web & API Security",
+      summary: "Fast web crawler for endpoints", binary: "hakrawler", aptPkg: "hakrawler",
+      dockerImage: "hakluke/hakrawler", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xA855F7, icon: "txt:HK"),
+    LabTool(
+      id: "mitmproxy", name: "mitmproxy", category: "Web & API Security",
+      summary: "Interactive TLS/HTTP intercept proxy", binary: "mitmproxy", aptPkg: "mitmproxy",
+      dockerImage: "mitmproxy/mitmproxy", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEA580C, icon: "arrow.left.arrow.right"),
+    LabTool(
+      id: "jwt-tool", name: "JWT Tool", category: "Web & API Security",
+      summary: "Audit & forge JSON Web Tokens", binary: "jwt_tool", aptPkg: "jwt-tool",
+      dockerImage: "ticarpi/jwt_tool", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xF43F5E, icon: "txt:JWT"),
+    LabTool(
+      id: "interactsh", name: "Interactsh", category: "Web & API Security",
+      summary: "OOB DNS/HTTP callback testing", binary: "interactsh-client",
+      aptPkg: "interactsh-client", dockerImage: "projectdiscovery/interactsh-client",
+      defaultArgs: "-version", isCyberSec: true, accentHex: 0x14B8A6, icon: "paperplane.fill"),
 
-    // Container & Cloud (9)
+    // Exploitation & Red Team (10)
     LabTool(
-      id: "trivy", name: "Trivy", category: "Container & Cloud",
+      id: "metasploit", name: "Metasploit", category: "Exploitation & Red Team",
+      summary: "Penetration testing framework", binary: "msfconsole", aptPkg: "metasploit-framework",
+      dockerImage: "metasploitframework/metasploit-framework", defaultArgs: "-v",
+      isCyberSec: true, accentHex: 0x2563EB, icon: "txt:MSF"),
+    LabTool(
+      id: "impacket", name: "Impacket", category: "Exploitation & Red Team",
+      summary: "Python network protocol toolkit", binary: "impacket-smbclient",
+      aptPkg: "python3-impacket", dockerImage: "fortra/impacket", defaultArgs: "-h",
+      isCyberSec: true, accentHex: 0x7C3AED, icon: "txt:IMP"),
+    LabTool(
+      id: "netexec", name: "NetExec", category: "Exploitation & Red Team",
+      summary: "Network service assessment suite", binary: "nxc", aptPkg: "netexec",
+      dockerImage: "pennyw0rth/netexec", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:NXC"),
+    LabTool(
+      id: "hydra", name: "Hydra", category: "Exploitation & Red Team",
+      summary: "Parallel network login auditor", binary: "hydra", aptPkg: "hydra",
+      dockerImage: "secsi/hydra", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "txt:HY"),
+    LabTool(
+      id: "medusa", name: "Medusa", category: "Exploitation & Red Team",
+      summary: "Fast modular credential tester", binary: "medusa", aptPkg: "medusa",
+      dockerImage: "secsi/medusa", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xB91C1C, icon: "txt:MD"),
+    LabTool(
+      id: "enum4linux-ng", name: "enum4linux-ng", category: "Exploitation & Red Team",
+      summary: "SMB & Windows/Samba enumerator", binary: "enum4linux-ng", aptPkg: "enum4linux-ng",
+      dockerImage: "secsi/enum4linux-ng", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:E4L"),
+    LabTool(
+      id: "sliver", name: "Sliver", category: "Exploitation & Red Team",
+      summary: "Cross-platform adversary emulation", binary: "sliver", aptPkg: "sliver",
+      dockerImage: "ghcr.io/bishopfox/sliver", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "txt:SLV"),
+    LabTool(
+      id: "chisel", name: "Chisel", category: "Exploitation & Red Team",
+      summary: "Fast TCP/UDP tunnel over HTTP", binary: "chisel", aptPkg: "chisel",
+      dockerImage: "jpillora/chisel", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:CH"),
+    LabTool(
+      id: "kali-shell", name: "Kali Rolling", category: "Exploitation & Red Team",
+      summary: "Interactive Kali Linux sandbox shell", binary: "bash", aptPkg: "bash",
+      dockerImage: "kalilinux/kali-rolling", defaultArgs: "", isCyberSec: true,
+      accentHex: 0x367BF0, icon: "apple.terminal.fill"),
+    LabTool(
+      id: "parrot-sec", name: "Parrot Security", category: "Exploitation & Red Team",
+      summary: "Parrot OS security lab shell", binary: "bash", aptPkg: "bash",
+      dockerImage: "parrotsec/security", defaultArgs: "", isCyberSec: true,
+      accentHex: 0x06B6D4, icon: "shield.lefthalf.filled"),
+
+    // OSINT & Threat Intel (8)
+    LabTool(
+      id: "sherlock", name: "Sherlock", category: "OSINT & Threat Intel",
+      summary: "Hunt usernames across social sites", binary: "sherlock", aptPkg: "sherlock",
+      dockerImage: "sherlock/sherlock", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x3B82F6, icon: "person.crop.circle.badge.questionmark"),
+    LabTool(
+      id: "theharvester", name: "theHarvester", category: "OSINT & Threat Intel",
+      summary: "Email, subdomain & host OSINT", binary: "theHarvester", aptPkg: "theharvester",
+      dockerImage: "secsi/theharvester", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:THV"),
+    LabTool(
+      id: "spiderfoot", name: "SpiderFoot", category: "OSINT & Threat Intel",
+      summary: "Automated OSINT threat collection", binary: "sf.py", aptPkg: "spiderfoot",
+      dockerImage: "secsi/spiderfoot", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:SF"),
+    LabTool(
+      id: "maigret", name: "Maigret", category: "OSINT & Threat Intel",
+      summary: "Deep username dossier collector", binary: "maigret", aptPkg: "maigret",
+      dockerImage: "soxoj/maigret", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "txt:MG"),
+    LabTool(
+      id: "holehe", name: "Holehe", category: "OSINT & Threat Intel",
+      summary: "Check email registration footprint", binary: "holehe", aptPkg: "holehe",
+      dockerImage: "secsi/holehe", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:HH"),
+    LabTool(
+      id: "recon-ng", name: "Recon-ng", category: "OSINT & Threat Intel",
+      summary: "Modular web reconnaissance console", binary: "recon-ng", aptPkg: "recon-ng",
+      dockerImage: "secsi/recon-ng", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:RN"),
+    LabTool(
+      id: "metagoofil", name: "Metagoofil", category: "OSINT & Threat Intel",
+      summary: "Public document metadata extractor", binary: "metagoofil", aptPkg: "metagoofil",
+      dockerImage: "secsi/metagoofil", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x64748B, icon: "doc.viewfinder.fill"),
+    LabTool(
+      id: "shodan-cli", name: "Shodan CLI", category: "OSINT & Threat Intel",
+      summary: "Query internet-facing device intel", binary: "shodan", aptPkg: "shodan",
+      dockerImage: "secsi/shodan", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xC62828, icon: "globe"),
+
+    // Container & Cloud Sec (19)
+    LabTool(
+      id: "trivy", name: "Trivy", category: "Container & Cloud Sec",
       summary: "Container, FS & IaC CVE scanner", binary: "trivy", aptPkg: "trivy",
-      dockerImage: "aquasec/trivy", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "aquasec/trivy", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x27A9FF, icon: "txt:TV"),
     LabTool(
-      id: "grype", name: "Grype", category: "Container & Cloud",
-      summary: "Anchore image & SBOM vuln scanner", binary: "grype", aptPkg: "grype",
-      dockerImage: "anchore/grype", defaultArgs: "version", isCyberSec: true),
+      id: "grype", name: "Grype", category: "Container & Cloud Sec",
+      summary: "Image & SBOM vulnerability scanner", binary: "grype", aptPkg: "grype",
+      dockerImage: "anchore/grype", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x00B4D8, icon: "txt:GR"),
     LabTool(
-      id: "syft", name: "Syft", category: "Container & Cloud",
+      id: "syft", name: "Syft", category: "Container & Cloud Sec",
       summary: "Generate SPDX / CycloneDX SBOMs", binary: "syft", aptPkg: "syft",
-      dockerImage: "anchore/syft", defaultArgs: "version", isCyberSec: true),
+      dockerImage: "anchore/syft", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x0096C7, icon: "doc.badge.gearshape.fill"),
     LabTool(
-      id: "hadolint", name: "Hadolint", category: "Container & Cloud",
+      id: "hadolint", name: "Hadolint", category: "Container & Cloud Sec",
       summary: "Dockerfile best-practice linter", binary: "hadolint", aptPkg: "hadolint",
-      dockerImage: "hadolint/hadolint", defaultArgs: "hadolint --version", isCyberSec: true),
+      dockerImage: "hadolint/hadolint", defaultArgs: "hadolint --version", isCyberSec: true,
+      accentHex: 0x38BDF8, icon: "txt:HL"),
     LabTool(
-      id: "dockle", name: "Dockle", category: "Container & Cloud",
+      id: "dockle", name: "Dockle", category: "Container & Cloud Sec",
       summary: "CIS container image security linter", binary: "dockle", aptPkg: "dockle",
-      dockerImage: "goodwithtech/dockle", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "goodwithtech/dockle", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x0284C7, icon: "checklist.checked"),
     LabTool(
-      id: "kube-bench", name: "kube-bench", category: "Container & Cloud",
+      id: "kube-bench", name: "kube-bench", category: "Container & Cloud Sec",
       summary: "CIS Kubernetes benchmark checker", binary: "kube-bench", aptPkg: "kube-bench",
-      dockerImage: "aquasec/kube-bench", defaultArgs: "version", isCyberSec: true),
+      dockerImage: "aquasec/kube-bench", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x326CE5, icon: "hexagon.fill"),
     LabTool(
-      id: "kube-linter", name: "kube-linter", category: "Container & Cloud",
+      id: "kube-linter", name: "kube-linter", category: "Container & Cloud Sec",
       summary: "K8s YAML & Helm security analyzer", binary: "kube-linter", aptPkg: "kube-linter",
-      dockerImage: "stackrox/kube-linter", defaultArgs: "version", isCyberSec: true),
+      dockerImage: "stackrox/kube-linter", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x2563EB, icon: "txt:KL"),
     LabTool(
-      id: "checkov", name: "Checkov", category: "Container & Cloud",
+      id: "checkov", name: "Checkov", category: "Container & Cloud Sec",
       summary: "Terraform, K8s & IaC policy scanner", binary: "checkov", aptPkg: "checkov",
-      dockerImage: "bridgecrew/checkov", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "bridgecrew/checkov", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "checkmark.seal.fill"),
     LabTool(
-      id: "gitleaks", name: "Gitleaks", category: "Container & Cloud",
+      id: "falco", name: "Falco", category: "Container & Cloud Sec",
+      summary: "Cloud-native runtime threat detection", binary: "falco", aptPkg: "falco",
+      dockerImage: "falcosecurity/falco", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x00AEC7, icon: "txt:FA"),
+    LabTool(
+      id: "tfsec", name: "tfsec", category: "Container & Cloud Sec",
+      summary: "Static security scan for Terraform", binary: "tfsec", aptPkg: "tfsec",
+      dockerImage: "aquasec/tfsec", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x7B42BC, icon: "txt:TF"),
+    LabTool(
+      id: "cosign", name: "Cosign", category: "Container & Cloud Sec",
+      summary: "Sigstore image signing & verification", binary: "cosign", aptPkg: "cosign",
+      dockerImage: "gcr.io/projectsigstore/cosign", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "signature"),
+    LabTool(
+      id: "kubescape", name: "Kubescape", category: "Container & Cloud Sec",
+      summary: "Kubernetes posture & NSA/CIS scan", binary: "kubescape", aptPkg: "kubescape",
+      dockerImage: "quay.io/kubescape/kubescape", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x326CE5, icon: "txt:KS"),
+    LabTool(
+      id: "kube-hunter", name: "kube-hunter", category: "Container & Cloud Sec",
+      summary: "Hunt weaknesses in K8s clusters", binary: "kube-hunter", aptPkg: "kube-hunter",
+      dockerImage: "aquasec/kube-hunter", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:KH"),
+    LabTool(
+      id: "prowler", name: "Prowler", category: "Container & Cloud Sec",
+      summary: "AWS, Azure & GCP security auditor", binary: "prowler", aptPkg: "prowler",
+      dockerImage: "toniblyx/prowler", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x22C55E, icon: "txt:PR"),
+    LabTool(
+      id: "scoutsuite", name: "ScoutSuite", category: "Container & Cloud Sec",
+      summary: "Multi-cloud security auditing tool", binary: "scout", aptPkg: "scoutsuite",
+      dockerImage: "rossja/ncc-scoutsuite", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:SS"),
+    LabTool(
+      id: "terrascan", name: "Terrascan", category: "Container & Cloud Sec",
+      summary: "Detect IaC compliance violations", binary: "terrascan", aptPkg: "terrascan",
+      dockerImage: "tenable/terrascan", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x0071E3, icon: "txt:TS"),
+    LabTool(
+      id: "kics", name: "KICS", category: "Container & Cloud Sec",
+      summary: "Keep Infrastructure as Code Secure", binary: "kics", aptPkg: "kics",
+      dockerImage: "checkmarx/kics", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x7C3AED, icon: "txt:KICS"),
+    LabTool(
+      id: "polaris", name: "Polaris", category: "Container & Cloud Sec",
+      summary: "Validate K8s deployment best practices", binary: "polaris", aptPkg: "polaris",
+      dockerImage: "quay.io/fairwinds/polaris", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x38BDF8, icon: "txt:PL"),
+    LabTool(
+      id: "conftest", name: "Conftest", category: "Container & Cloud Sec",
+      summary: "OPA policy tests for structured config", binary: "conftest", aptPkg: "conftest",
+      dockerImage: "openpolicyagent/conftest", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x7D9199, icon: "checkmark.seal.fill"),
+
+    // Code, Secrets & SAST (14)
+    LabTool(
+      id: "gitleaks", name: "Gitleaks", category: "Code, Secrets & SAST",
       summary: "Detect leaked secrets in Git repos", binary: "gitleaks", aptPkg: "gitleaks",
-      dockerImage: "zricethezav/gitleaks", defaultArgs: "version", isCyberSec: true),
+      dockerImage: "zricethezav/gitleaks", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0xE11D48, icon: "key.slash.fill"),
+    LabTool(
+      id: "trufflehog", name: "TruffleHog", category: "Code, Secrets & SAST",
+      summary: "Verified secret scanning across repos", binary: "trufflehog", aptPkg: "trufflehog",
+      dockerImage: "trufflesecurity/trufflehog", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xFB7185, icon: "txt:TH"),
+    LabTool(
+      id: "semgrep", name: "Semgrep", category: "Code, Secrets & SAST",
+      summary: "Fast static analysis & SAST rules", binary: "semgrep", aptPkg: "semgrep",
+      dockerImage: "semgrep/semgrep", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x2ECC71, icon: "txt:SG"),
+    LabTool(
+      id: "bandit", name: "Bandit", category: "Code, Secrets & SAST",
+      summary: "Python code security issue finder", binary: "bandit", aptPkg: "bandit",
+      dockerImage: "ghcr.io/pycqa/bandit/bandit", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x3776AB, icon: "txt:PY"),
+    LabTool(
+      id: "gosec", name: "gosec", category: "Code, Secrets & SAST",
+      summary: "Go AST security vulnerability checker", binary: "gosec", aptPkg: "gosec",
+      dockerImage: "securego/gosec", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x00ADD8, icon: "txt:GO"),
+    LabTool(
+      id: "osv-scanner", name: "OSV-Scanner", category: "Code, Secrets & SAST",
+      summary: "Google open-source vulnerability scan", binary: "osv-scanner",
+      aptPkg: "osv-scanner", dockerImage: "ghcr.io/google/osv-scanner", defaultArgs: "--version",
+      isCyberSec: true, accentHex: 0x4285F4, icon: "txt:OSV"),
+    LabTool(
+      id: "dependency-check", name: "OWASP Dep-Check", category: "Code, Secrets & SAST",
+      summary: "Software composition vuln analyzer", binary: "dependency-check.sh",
+      aptPkg: "dependency-check", dockerImage: "owasp/dependency-check", defaultArgs: "--version",
+      isCyberSec: true, accentHex: 0x00549E, icon: "shippingbox.and.arrow.backward.fill"),
+    LabTool(
+      id: "detect-secrets", name: "detect-secrets", category: "Code, Secrets & SAST",
+      summary: "Baseline secret-prevention auditor", binary: "detect-secrets",
+      aptPkg: "detect-secrets", dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "eye.slash.fill"),
+    LabTool(
+      id: "snyk-iac", name: "Snyk CLI", category: "Code, Secrets & SAST",
+      summary: "Dependency & IaC security auditing", binary: "snyk", aptPkg: "snyk",
+      dockerImage: "snyk/snyk:alpine", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x4C4A73, icon: "txt:SN"),
+    LabTool(
+      id: "sonar-scanner", name: "SonarScanner", category: "Code, Secrets & SAST",
+      summary: "Static code quality & security scan", binary: "sonar-scanner",
+      aptPkg: "sonar-scanner", dockerImage: "sonarsource/sonar-scanner-cli",
+      defaultArgs: "--version", isCyberSec: true, accentHex: 0x4E9BCD, icon: "txt:SQ"),
+    LabTool(
+      id: "horusec", name: "Horusec", category: "Code, Secrets & SAST",
+      summary: "Multi-language SAST orchestrator", binary: "horusec", aptPkg: "horusec",
+      dockerImage: "horuszup/horusec-cli", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0xF97316, icon: "txt:HR"),
+    LabTool(
+      id: "brakeman", name: "Brakeman", category: "Code, Secrets & SAST",
+      summary: "Ruby on Rails vulnerability scanner", binary: "brakeman", aptPkg: "brakeman",
+      dockerImage: "presidentbeef/brakeman", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xCC342D, icon: "txt:BM"),
+    LabTool(
+      id: "bearer", name: "Bearer", category: "Code, Secrets & SAST",
+      summary: "SAST & sensitive data flow scanner", binary: "bearer", aptPkg: "bearer",
+      dockerImage: "bearer/bearer", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "txt:BR"),
+    LabTool(
+      id: "retirejs", name: "Retire.js", category: "Code, Secrets & SAST",
+      summary: "Detect vulnerable JS libraries", binary: "retire", aptPkg: "retire",
+      dockerImage: "secsi/retire", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEAB308, icon: "txt:JS"),
 
-    // Linux Hardening (9)
+    // Host Hardening & EDR (11)
     LabTool(
-      id: "lynis", name: "Lynis", category: "Linux Hardening",
-      summary: "Unix/Linux security & compliance audit", binary: "lynis", aptPkg: "lynis",
-      dockerImage: nil, defaultArgs: "show version", isCyberSec: true),
+      id: "lynis", name: "Lynis", category: "Host Hardening & EDR",
+      summary: "Unix/Linux security & CIS audit", binary: "lynis", aptPkg: "lynis",
+      dockerImage: nil, defaultArgs: "show version", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "shield.checkered"),
     LabTool(
-      id: "chkrootkit", name: "chkrootkit", category: "Linux Hardening",
+      id: "osquery", name: "osquery", category: "Host Hardening & EDR",
+      summary: "SQL-powered OS instrumentation", binary: "osqueryi", aptPkg: "osquery",
+      dockerImage: "osquery/osquery", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x0071E3, icon: "txt:OSQ"),
+    LabTool(
+      id: "chkrootkit", name: "chkrootkit", category: "Host Hardening & EDR",
       summary: "Local rootkit signature scanner", binary: "chkrootkit", aptPkg: "chkrootkit",
-      dockerImage: nil, defaultArgs: "-V", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "ant.fill"),
     LabTool(
-      id: "rkhunter", name: "rkhunter", category: "Linux Hardening",
+      id: "rkhunter", name: "rkhunter", category: "Host Hardening & EDR",
       summary: "Rootkit & backdoor integrity hunter", binary: "rkhunter", aptPkg: "rkhunter",
-      dockerImage: nil, defaultArgs: "--versioncheck", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "--versioncheck", isCyberSec: true,
+      accentHex: 0xB91C1C, icon: "ladybug.fill"),
     LabTool(
-      id: "clamav", name: "ClamAV", category: "Linux Hardening",
+      id: "clamav", name: "ClamAV", category: "Host Hardening & EDR",
       summary: "Open-source malware & signature scan", binary: "clamscan", aptPkg: "clamav",
-      dockerImage: "clamav/clamav", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "clamav/clamav", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:AV"),
     LabTool(
-      id: "auditctl", name: "auditd", category: "Linux Hardening",
+      id: "auditctl", name: "auditd", category: "Host Hardening & EDR",
       summary: "Linux kernel audit rule status", binary: "sudo -n auditctl", aptPkg: "auditd",
-      dockerImage: nil, defaultArgs: "-s", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "-s", isCyberSec: true,
+      accentHex: 0x64748B, icon: "list.bullet.clipboard.fill"),
     LabTool(
-      id: "apparmor", name: "AppArmor", category: "Linux Hardening",
-      summary: "Mandatory access control profile status", binary: "sudo -n aa-status",
-      aptPkg: "apparmor-utils", dockerImage: nil, defaultArgs: "", isCyberSec: true),
+      id: "apparmor", name: "AppArmor", category: "Host Hardening & EDR",
+      summary: "Mandatory access control profiles", binary: "sudo -n aa-status",
+      aptPkg: "apparmor-utils", dockerImage: nil, defaultArgs: "", isCyberSec: true,
+      accentHex: 0x2563EB, icon: "lock.shield.fill"),
     LabTool(
-      id: "ufw", name: "UFW", category: "Linux Hardening",
-      summary: "Uncomplicated Firewall status & rules", binary: "sudo -n ufw", aptPkg: "ufw",
-      dockerImage: nil, defaultArgs: "status verbose", isCyberSec: true),
+      id: "ufw", name: "UFW Firewall", category: "Host Hardening & EDR",
+      summary: "Firewall status & active policies", binary: "sudo -n ufw", aptPkg: "ufw",
+      dockerImage: nil, defaultArgs: "status verbose", isCyberSec: true,
+      accentHex: 0xF97316, icon: "flame.fill"),
     LabTool(
-      id: "nftables", name: "nftables", category: "Linux Hardening",
+      id: "nftables", name: "nftables", category: "Host Hardening & EDR",
       summary: "Kernel packet filtering ruleset", binary: "sudo -n nft", aptPkg: "nftables",
-      dockerImage: nil, defaultArgs: "list ruleset", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "list ruleset", isCyberSec: true,
+      accentHex: 0xEA580C, icon: "txt:NFT"),
     LabTool(
-      id: "fail2ban", name: "Fail2ban", category: "Linux Hardening",
-      summary: "Brute-force intrusion prevention status", binary: "sudo -n fail2ban-client",
-      aptPkg: "fail2ban", dockerImage: nil, defaultArgs: "status", isCyberSec: true),
+      id: "fail2ban", name: "Fail2ban", category: "Host Hardening & EDR",
+      summary: "Brute-force intrusion prevention", binary: "sudo -n fail2ban-client",
+      aptPkg: "fail2ban", dockerImage: nil, defaultArgs: "status", isCyberSec: true,
+      accentHex: 0xD97706, icon: "hand.raised.fill"),
+    LabTool(
+      id: "suricata", name: "Suricata", category: "Host Hardening & EDR",
+      summary: "High-speed IDS / IPS & NSM engine", binary: "suricata", aptPkg: "suricata",
+      dockerImage: "jasonish/suricata", defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0xF43F5E, icon: "txt:SR"),
 
-    // Forensics & Binary (9)
+    // Forensics, RE & Malware (19)
     LabTool(
-      id: "binwalk", name: "Binwalk", category: "Forensics & Binary",
+      id: "binwalk", name: "Binwalk", category: "Forensics, RE & Malware",
       summary: "Firmware & embedded file extractor", binary: "binwalk", aptPkg: "binwalk",
-      dockerImage: "cincan/binwalk", defaultArgs: "--help", isCyberSec: true),
+      dockerImage: "cincan/binwalk", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x10B981, icon: "doc.viewfinder.fill"),
     LabTool(
-      id: "strings", name: "strings", category: "Forensics & Binary",
+      id: "strings", name: "strings", category: "Forensics, RE & Malware",
       summary: "Extract printable text from binaries", binary: "strings", aptPkg: "binutils",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x94A3B8, icon: "text.alignleft"),
     LabTool(
-      id: "exiftool", name: "ExifTool", category: "Forensics & Binary",
+      id: "exiftool", name: "ExifTool", category: "Forensics, RE & Malware",
       summary: "Inspect media & document metadata", binary: "exiftool",
       aptPkg: "libimage-exiftool-perl", dockerImage: "cincan/exiftool", defaultArgs: "-ver",
-      isCyberSec: true),
+      isCyberSec: true, accentHex: 0x0EA5E9, icon: "photo.badge.checkmark.fill"),
     LabTool(
-      id: "radare2", name: "Radare2", category: "Forensics & Binary",
-      summary: "Reverse engineering & binary framework", binary: "r2", aptPkg: "radare2",
-      dockerImage: "radare/radare2", defaultArgs: "-v", isCyberSec: true),
+      id: "radare2", name: "Radare2", category: "Forensics, RE & Malware",
+      summary: "Reverse engineering framework", binary: "r2", aptPkg: "radare2",
+      dockerImage: "radare/radare2", defaultArgs: "-v", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "txt:r2"),
     LabTool(
-      id: "gdb", name: "GDB", category: "Forensics & Binary",
+      id: "gdb", name: "GDB", category: "Forensics, RE & Malware",
       summary: "GNU debugger for Linux binaries", binary: "gdb", aptPkg: "gdb",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x6366F1, icon: "ladybug.fill"),
     LabTool(
-      id: "strace", name: "strace", category: "Forensics & Binary",
+      id: "strace", name: "strace", category: "Forensics, RE & Malware",
       summary: "Trace Linux system calls & signals", binary: "strace", aptPkg: "strace",
-      dockerImage: nil, defaultArgs: "-V", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0x14B8A6, icon: "list.number"),
     LabTool(
-      id: "ltrace", name: "ltrace", category: "Forensics & Binary",
+      id: "ltrace", name: "ltrace", category: "Forensics, RE & Malware",
       summary: "Trace dynamic library calls", binary: "ltrace", aptPkg: "ltrace",
-      dockerImage: nil, defaultArgs: "-V", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0x06B6D4, icon: "square.stack.fill"),
     LabTool(
-      id: "foremost", name: "Foremost", category: "Forensics & Binary",
+      id: "foremost", name: "Foremost", category: "Forensics, RE & Malware",
       summary: "File carving & recovery forensics", binary: "foremost", aptPkg: "foremost",
-      dockerImage: nil, defaultArgs: "-V", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0x64748B, icon: "externaldrive.badge.timemachine"),
     LabTool(
-      id: "yara", name: "YARA", category: "Forensics & Binary",
-      summary: "Malware rule pattern matching engine", binary: "yara", aptPkg: "yara",
-      dockerImage: "blacktop/yara", defaultArgs: "--version", isCyberSec: true),
+      id: "yara", name: "YARA", category: "Forensics, RE & Malware",
+      summary: "Malware rule pattern matching", binary: "yara", aptPkg: "yara",
+      dockerImage: "blacktop/yara", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "txt:YR"),
+    LabTool(
+      id: "volatility3", name: "Volatility 3", category: "Forensics, RE & Malware",
+      summary: "Memory dump forensics framework", binary: "vol", aptPkg: "volatility3",
+      dockerImage: "sk4la/volatility3", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0x7C3AED, icon: "memorychip.fill"),
+    LabTool(
+      id: "ghidra", name: "Ghidra Headless", category: "Forensics, RE & Malware",
+      summary: "NSA binary analysis & decompiler", binary: "analyzeHeadless", aptPkg: "ghidra",
+      dockerImage: "blacktop/ghidra", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xEF4444, icon: "txt:GH"),
+    LabTool(
+      id: "rizin", name: "Rizin", category: "Forensics, RE & Malware",
+      summary: "Modern reverse engineering CLI", binary: "rizin", aptPkg: "rizin",
+      dockerImage: "rizinorg/rizin", defaultArgs: "-v", isCyberSec: true,
+      accentHex: 0x27A9FF, icon: "txt:RZ"),
+    LabTool(
+      id: "capa", name: "CAPA", category: "Forensics, RE & Malware",
+      summary: "Detect capabilities in executables", binary: "capa", aptPkg: "capa",
+      dockerImage: "cincan/capa", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:CP"),
+    LabTool(
+      id: "floss", name: "FLOSS", category: "Forensics, RE & Malware",
+      summary: "Extract obfuscated malware strings", binary: "floss", aptPkg: "floss",
+      dockerImage: "cincan/floss", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xF97316, icon: "txt:FL"),
+    LabTool(
+      id: "oletools", name: "oletools", category: "Forensics, RE & Malware",
+      summary: "Analyze malicious Office macros", binary: "olevba", aptPkg: "oletools",
+      dockerImage: "cincan/oletools", defaultArgs: "-h", isCyberSec: true,
+      accentHex: 0xD97706, icon: "doc.viewfinder.fill"),
+    LabTool(
+      id: "pdfid", name: "PDFiD", category: "Forensics, RE & Malware",
+      summary: "Inspect suspicious PDF objects", binary: "pdfid.py", aptPkg: "pdfid",
+      dockerImage: "cincan/pdfid", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0xDC2626, icon: "txt:PDF"),
+    LabTool(
+      id: "sleuthkit", name: "Sleuth Kit", category: "Forensics, RE & Malware",
+      summary: "Disk image & filesystem forensics", binary: "fls", aptPkg: "sleuthkit",
+      dockerImage: "cincan/sleuthkit", defaultArgs: "-V", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "txt:TSK"),
+    LabTool(
+      id: "apktool", name: "Apktool", category: "Forensics, RE & Malware",
+      summary: "Decode & inspect Android APKs", binary: "apktool", aptPkg: "apktool",
+      dockerImage: "cincan/apktool", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x3DDC84, icon: "txt:APK"),
+    LabTool(
+      id: "jadx", name: "JADX", category: "Forensics, RE & Malware",
+      summary: "Dex-to-Java Android decompiler", binary: "jadx", aptPkg: "jadx",
+      dockerImage: "cincan/jadx", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:JX"),
 
-    // Crypto & Auth (7)
+    // Crypto & Identity (11)
     LabTool(
-      id: "openssl", name: "OpenSSL", category: "Crypto & Auth",
+      id: "openssl", name: "OpenSSL", category: "Crypto & Identity",
       summary: "TLS, certs, hashes & key utilities", binary: "openssl", aptPkg: "openssl",
-      dockerImage: "alpine/openssl", defaultArgs: "version", isCyberSec: true),
+      dockerImage: "alpine/openssl", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x721412, icon: "lock.fill"),
     LabTool(
-      id: "gpg", name: "GnuPG", category: "Crypto & Auth",
+      id: "gpg", name: "GnuPG", category: "Crypto & Identity",
       summary: "PGP encryption & artifact signing", binary: "gpg", aptPkg: "gnupg",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: true),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x0093DD, icon: "txt:PGP"),
     LabTool(
-      id: "john", name: "John the Ripper", category: "Crypto & Auth",
+      id: "john", name: "John the Ripper", category: "Crypto & Identity",
       summary: "Offline password strength auditor", binary: "john", aptPkg: "john",
-      dockerImage: "secsi/john", defaultArgs: "--list=formats", isCyberSec: true),
+      dockerImage: "secsi/john", defaultArgs: "--list=formats", isCyberSec: true,
+      accentHex: 0xF59E0B, icon: "txt:JR"),
     LabTool(
-      id: "hashcat", name: "Hashcat", category: "Crypto & Auth",
+      id: "hashcat", name: "Hashcat", category: "Crypto & Identity",
       summary: "Hash audit & recovery benchmark", binary: "hashcat", aptPkg: "hashcat",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "secsi/hashcat", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0xF97316, icon: "number"),
     LabTool(
-      id: "age", name: "age", category: "Crypto & Auth",
-      summary: "Simple modern file encryption tool", binary: "age", aptPkg: "age",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: true),
+      id: "age", name: "age", category: "Crypto & Identity",
+      summary: "Simple modern file encryption", binary: "age", aptPkg: "age",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "key.fill"),
     LabTool(
-      id: "ssh-audit", name: "ssh-audit", category: "Crypto & Auth",
+      id: "ssh-audit", name: "ssh-audit", category: "Crypto & Identity",
       summary: "SSH cipher, KEX & policy auditor", binary: "ssh-audit", aptPkg: "ssh-audit",
-      dockerImage: "positronsecurity/ssh-audit", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "positronsecurity/ssh-audit", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x27A9FF, icon: "server.rack"),
     LabTool(
-      id: "certbot", name: "Certbot", category: "Crypto & Auth",
+      id: "certbot", name: "Certbot", category: "Crypto & Identity",
       summary: "Automated ACME / TLS certificates", binary: "certbot", aptPkg: "certbot",
-      dockerImage: "certbot/certbot", defaultArgs: "--version", isCyberSec: true),
+      dockerImage: "certbot/certbot", defaultArgs: "--version", isCyberSec: true,
+      accentHex: 0x2C3E50, icon: "checkmark.seal.fill"),
+    LabTool(
+      id: "cyberchef", name: "CyberChef", category: "Crypto & Identity",
+      summary: "Swiss-army cyber data encoder", binary: "cyberchef", aptPkg: "cyberchef",
+      dockerImage: "mpepping/cyberchef", defaultArgs: "", isCyberSec: true,
+      accentHex: 0x0EA5E9, icon: "sparkles"),
+    LabTool(
+      id: "ciphey", name: "Ciphey", category: "Crypto & Identity",
+      summary: "Auto-decrypt & decode ciphertexts", binary: "ciphey", aptPkg: "ciphey",
+      dockerImage: "remnux/ciphey", defaultArgs: "--help", isCyberSec: true,
+      accentHex: 0x8B5CF6, icon: "txt:CPY"),
+    LabTool(
+      id: "step-cli", name: "step-cli", category: "Crypto & Identity",
+      summary: "Zero-trust certs, JWT & PKI CLI", binary: "step", aptPkg: "step-cli",
+      dockerImage: "smallstep/step-cli", defaultArgs: "version", isCyberSec: true,
+      accentHex: 0x10B981, icon: "txt:PKI"),
+    LabTool(
+      id: "mkcert", name: "mkcert", category: "Crypto & Identity",
+      summary: "Generate locally-trusted dev certs", binary: "mkcert", aptPkg: "mkcert",
+      dockerImage: "alpine/mkcert", defaultArgs: "-version", isCyberSec: true,
+      accentHex: 0x22C55E, icon: "lock.fill"),
   ]
 
-  // MARK: - 40 DevOps Tools (5 categories)
+  // MARK: - 56 DevOps Tools (6 categories)
   static let devops: [LabTool] = [
-    // Containers (8)
+    // Containers & Registries (10)
     LabTool(
-      id: "docker", name: "Docker", category: "Containers",
+      id: "docker", name: "Docker", category: "Containers & Registries",
       summary: "Container runtime info & status", binary: "docker", aptPkg: "docker.io",
-      dockerImage: nil, defaultArgs: "info --format '{{.ServerVersion}} · {{.ContainersRunning}} running'",
-      isCyberSec: false),
+      dockerImage: nil, defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x2496ED, icon: "shippingbox.fill"),
     LabTool(
-      id: "docker-compose", name: "Compose", category: "Containers",
+      id: "docker-compose", name: "Docker Compose", category: "Containers & Registries",
       summary: "Multi-container stack orchestrator", binary: "docker compose",
-      aptPkg: "docker-compose-plugin", dockerImage: nil, defaultArgs: "version", isCyberSec: false),
+      aptPkg: "docker-compose-plugin", dockerImage: nil, defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x1D63ED, icon: "square.stack.3d.up.fill"),
     LabTool(
-      id: "podman", name: "Podman", category: "Containers",
+      id: "podman", name: "Podman", category: "Containers & Registries",
       summary: "Daemonless rootless container engine", binary: "podman", aptPkg: "podman",
-      dockerImage: nil, defaultArgs: "version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x892CA0, icon: "cube.box.fill"),
     LabTool(
-      id: "buildah", name: "Buildah", category: "Containers",
+      id: "buildah", name: "Buildah", category: "Containers & Registries",
       summary: "OCI container image builder", binary: "buildah", aptPkg: "buildah",
-      dockerImage: "quay.io/buildah/stable", defaultArgs: "buildah version", isCyberSec: false),
+      dockerImage: "quay.io/buildah/stable", defaultArgs: "buildah version", isCyberSec: false,
+      accentHex: 0x06B6D4, icon: "hammer.fill"),
     LabTool(
-      id: "skopeo", name: "Skopeo", category: "Containers",
-      summary: "Inspect & copy remote container images", binary: "skopeo", aptPkg: "skopeo",
-      dockerImage: "quay.io/skopeo/stable", defaultArgs: "--version", isCyberSec: false),
+      id: "skopeo", name: "Skopeo", category: "Containers & Registries",
+      summary: "Inspect & copy remote images", binary: "skopeo", aptPkg: "skopeo",
+      dockerImage: "quay.io/skopeo/stable", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "doc.on.doc.fill"),
     LabTool(
-      id: "dive", name: "Dive", category: "Containers",
+      id: "dive", name: "Dive", category: "Containers & Registries",
       summary: "Explore container image layer sizes", binary: "dive", aptPkg: "dive",
-      dockerImage: "wagoodman/dive", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "wagoodman/dive", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x0EA5E9, icon: "square.3.layers.3d"),
     LabTool(
-      id: "ctop", name: "ctop", category: "Containers",
+      id: "ctop", name: "ctop", category: "Containers & Registries",
       summary: "Top-like container metrics monitor", binary: "ctop", aptPkg: "ctop",
-      dockerImage: "quay.io/vektorlab/ctop", defaultArgs: "-v", isCyberSec: false),
+      dockerImage: "quay.io/vektorlab/ctop", defaultArgs: "-v", isCyberSec: false,
+      accentHex: 0x10B981, icon: "chart.bar.fill"),
     LabTool(
-      id: "lazydocker", name: "LazyDocker", category: "Containers",
+      id: "lazydocker", name: "LazyDocker", category: "Containers & Registries",
       summary: "Terminal UI for Docker & Compose", binary: "lazydocker", aptPkg: "lazydocker",
-      dockerImage: "lazyteam/lazydocker", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "lazyteam/lazydocker", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x3B82F6, icon: "txt:LD"),
+    LabTool(
+      id: "crane", name: "Crane", category: "Containers & Registries",
+      summary: "Fast OCI registry interaction CLI", binary: "crane", aptPkg: "crane",
+      dockerImage: "gcr.io/go-containerregistry/crane", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x4285F4, icon: "arrow.up.arrow.down"),
+    LabTool(
+      id: "nerdctl", name: "nerdctl", category: "Containers & Registries",
+      summary: "Docker-compatible CLI for containerd", binary: "nerdctl", aptPkg: "nerdctl",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x64748B, icon: "cube.fill"),
 
-    // Kubernetes (8)
+    // Kubernetes & GitOps (10)
     LabTool(
-      id: "kubectl", name: "kubectl", category: "Kubernetes",
+      id: "kubectl", name: "kubectl", category: "Kubernetes & GitOps",
       summary: "Kubernetes cluster control CLI", binary: "kubectl", aptPkg: "kubectl",
-      dockerImage: "bitnami/kubectl", defaultArgs: "version --client", isCyberSec: false),
+      dockerImage: "bitnami/kubectl", defaultArgs: "version --client", isCyberSec: false,
+      accentHex: 0x326CE5, icon: "hexagon.fill"),
     LabTool(
-      id: "helm", name: "Helm", category: "Kubernetes",
+      id: "helm", name: "Helm", category: "Kubernetes & GitOps",
       summary: "Kubernetes chart package manager", binary: "helm", aptPkg: "helm",
-      dockerImage: "alpine/helm", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "alpine/helm", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x0F1689, icon: "steeringwheel"),
     LabTool(
-      id: "k9s", name: "k9s", category: "Kubernetes",
+      id: "k9s", name: "k9s", category: "Kubernetes & GitOps",
       summary: "Interactive Kubernetes cluster TUI", binary: "k9s", aptPkg: "k9s",
-      dockerImage: "derailed/k9s", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "derailed/k9s", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x2563EB, icon: "txt:k9s"),
     LabTool(
-      id: "kustomize", name: "Kustomize", category: "Kubernetes",
+      id: "kustomize", name: "Kustomize", category: "Kubernetes & GitOps",
       summary: "Template-free K8s YAML overlays", binary: "kustomize", aptPkg: "kustomize",
-      dockerImage: "registry.k8s.io/kustomize/kustomize", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "registry.k8s.io/kustomize/kustomize", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "square.on.square.dashed"),
     LabTool(
-      id: "stern", name: "Stern", category: "Kubernetes",
+      id: "stern", name: "Stern", category: "Kubernetes & GitOps",
       summary: "Multi-pod Kubernetes log tailing", binary: "stern", aptPkg: "stern",
-      dockerImage: "ghcr.io/stern/stern", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "ghcr.io/stern/stern", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF59E0B, icon: "star.fill"),
     LabTool(
-      id: "kubectx", name: "kubectx", category: "Kubernetes",
+      id: "kubectx", name: "kubectx", category: "Kubernetes & GitOps",
       summary: "Fast K8s context & namespace switcher", binary: "kubectx", aptPkg: "kubectx",
-      dockerImage: nil, defaultArgs: "-h", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "-h", isCyberSec: false,
+      accentHex: 0x60A5FA, icon: "arrow.triangle.swap"),
     LabTool(
-      id: "argocd", name: "Argo CD", category: "Kubernetes",
+      id: "argocd", name: "Argo CD", category: "Kubernetes & GitOps",
       summary: "GitOps continuous delivery CLI", binary: "argocd", aptPkg: "argocd",
       dockerImage: "quay.io/argoproj/argocd", defaultArgs: "argocd version --client",
-      isCyberSec: false),
+      isCyberSec: false, accentHex: 0xEF7B4D, icon: "txt:AR"),
     LabTool(
-      id: "flux", name: "Flux", category: "Kubernetes",
+      id: "flux", name: "Flux", category: "Kubernetes & GitOps",
       summary: "CNCF GitOps controller CLI", binary: "flux", aptPkg: "flux",
-      dockerImage: "ghcr.io/fluxcd/flux-cli", defaultArgs: "--version", isCyberSec: false),
-
-    // IaC & Automation (8)
+      dockerImage: "ghcr.io/fluxcd/flux-cli", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x5468FF, icon: "txt:FX"),
     LabTool(
-      id: "terraform", name: "Terraform", category: "IaC & Automation",
+      id: "velero", name: "Velero", category: "Kubernetes & GitOps",
+      summary: "K8s backup & disaster recovery", binary: "velero", aptPkg: "velero",
+      dockerImage: "velero/velero", defaultArgs: "version --client-only", isCyberSec: false,
+      accentHex: 0x0EA5E9, icon: "arrow.clockwise.icloud.fill"),
+    LabTool(
+      id: "istioctl", name: "Istio", category: "Kubernetes & GitOps",
+      summary: "Service mesh control plane CLI", binary: "istioctl", aptPkg: "istioctl",
+      dockerImage: "istio/istioctl", defaultArgs: "version --remote=false", isCyberSec: false,
+      accentHex: 0x466BB0, icon: "txt:IS"),
+
+    // IaC & Secrets (10)
+    LabTool(
+      id: "terraform", name: "Terraform", category: "IaC & Secrets",
       summary: "Infrastructure as Code provisioning", binary: "terraform", aptPkg: "terraform",
-      dockerImage: "hashicorp/terraform", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "hashicorp/terraform", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x7B42BC, icon: "txt:TF"),
     LabTool(
-      id: "opentofu", name: "OpenTofu", category: "IaC & Automation",
+      id: "opentofu", name: "OpenTofu", category: "IaC & Secrets",
       summary: "Open-source Terraform-compatible IaC", binary: "tofu", aptPkg: "opentofu",
-      dockerImage: "ghcr.io/opentofu/opentofu", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "ghcr.io/opentofu/opentofu", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xFFDA18, icon: "txt:OT"),
     LabTool(
-      id: "ansible", name: "Ansible", category: "IaC & Automation",
+      id: "ansible", name: "Ansible", category: "IaC & Secrets",
       summary: "Agentless Linux config automation", binary: "ansible", aptPkg: "ansible",
-      dockerImage: "cytopia/ansible", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "cytopia/ansible", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xEE0000, icon: "txt:A"),
     LabTool(
-      id: "packer", name: "Packer", category: "IaC & Automation",
+      id: "packer", name: "Packer", category: "IaC & Secrets",
       summary: "Automated VM & cloud image builder", binary: "packer", aptPkg: "packer",
-      dockerImage: "hashicorp/packer", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "hashicorp/packer", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x02A8EF, icon: "txt:PK"),
     LabTool(
-      id: "pulumi", name: "Pulumi", category: "IaC & Automation",
+      id: "pulumi", name: "Pulumi", category: "IaC & Secrets",
       summary: "Multi-language cloud IaC engine", binary: "pulumi", aptPkg: "pulumi",
-      dockerImage: "pulumi/pulumi", defaultArgs: "version", isCyberSec: false),
+      dockerImage: "pulumi/pulumi", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x8A3391, icon: "txt:PU"),
     LabTool(
-      id: "vagrant", name: "Vagrant", category: "IaC & Automation",
-      summary: "Dev environment workflow automation", binary: "vagrant", aptPkg: "vagrant",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      id: "vault", name: "HashiCorp Vault", category: "IaC & Secrets",
+      summary: "Secrets & encryption management", binary: "vault", aptPkg: "vault",
+      dockerImage: "hashicorp/vault", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xFFD814, icon: "lock.square.fill"),
     LabTool(
-      id: "make", name: "GNU Make", category: "IaC & Automation",
+      id: "consul", name: "Consul", category: "IaC & Secrets",
+      summary: "Service discovery & KV store", binary: "consul", aptPkg: "consul",
+      dockerImage: "hashicorp/consul", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0xCA2171, icon: "circle.hexagongrid.fill"),
+    LabTool(
+      id: "nomad", name: "Nomad", category: "IaC & Secrets",
+      summary: "Simple workload orchestrator", binary: "nomad", aptPkg: "nomad",
+      dockerImage: "hashicorp/nomad", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x00CA8E, icon: "txt:NM"),
+    LabTool(
+      id: "make", name: "GNU Make", category: "IaC & Secrets",
       summary: "Classic build & task runner", binary: "make", aptPkg: "make",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x94A3B8, icon: "wrench.fill"),
     LabTool(
-      id: "just", name: "just", category: "IaC & Automation",
+      id: "just", name: "just", category: "IaC & Secrets",
       summary: "Modern Rust command runner", binary: "just", aptPkg: "just",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF97316, icon: "txt:JS"),
 
-    // CI/CD & Data (8)
+    // CI/CD, Linting & Data (10)
     LabTool(
-      id: "gh", name: "GitHub CLI", category: "CI/CD & Data",
+      id: "gh", name: "GitHub CLI", category: "CI/CD, Linting & Data",
       summary: "PRs, Actions & repo CLI workflows", binary: "gh", aptPkg: "gh",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xE2E8F0, icon: "txt:GH"),
     LabTool(
-      id: "act", name: "act", category: "CI/CD & Data",
-      summary: "Run GitHub Actions locally in Docker", binary: "act", aptPkg: "act",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      id: "act", name: "act", category: "CI/CD, Linting & Data",
+      summary: "Run GitHub Actions locally", binary: "act", aptPkg: "act",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x22C55E, icon: "play.circle.fill"),
     LabTool(
-      id: "shellcheck", name: "ShellCheck", category: "CI/CD & Data",
+      id: "shellcheck", name: "ShellCheck", category: "CI/CD, Linting & Data",
       summary: "Static analysis for shell scripts", binary: "shellcheck", aptPkg: "shellcheck",
-      dockerImage: "koalaman/shellcheck", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "koalaman/shellcheck", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x10B981, icon: "txt:SC"),
     LabTool(
-      id: "yamllint", name: "yamllint", category: "CI/CD & Data",
+      id: "yamllint", name: "yamllint", category: "CI/CD, Linting & Data",
       summary: "YAML syntax & style linter", binary: "yamllint", aptPkg: "yamllint",
-      dockerImage: "pipelinecomponents/yamllint", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "pipelinecomponents/yamllint", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xCB171E, icon: "doc.text.fill"),
     LabTool(
-      id: "jq", name: "jq", category: "CI/CD & Data",
+      id: "jq", name: "jq", category: "CI/CD, Linting & Data",
       summary: "Slice & transform JSON streams", binary: "jq", aptPkg: "jq",
-      dockerImage: "ghcr.io/jqlang/jq", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "ghcr.io/jqlang/jq", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "txt:jq"),
     LabTool(
-      id: "yq", name: "yq", category: "CI/CD & Data",
+      id: "yq", name: "yq", category: "CI/CD, Linting & Data",
       summary: "Query & edit YAML/JSON/TOML files", binary: "yq", aptPkg: "yq",
-      dockerImage: "mikefarah/yq", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "mikefarah/yq", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x14B8A6, icon: "txt:yq"),
     LabTool(
-      id: "pre-commit", name: "pre-commit", category: "CI/CD & Data",
+      id: "pre-commit", name: "pre-commit", category: "CI/CD, Linting & Data",
       summary: "Multi-language Git hook manager", binary: "pre-commit", aptPkg: "pre-commit",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF8B424, icon: "checkmark.circle.fill"),
     LabTool(
-      id: "git", name: "Git", category: "CI/CD & Data",
+      id: "git", name: "Git", category: "CI/CD, Linting & Data",
       summary: "Distributed version control system", binary: "git", aptPkg: "git",
-      dockerImage: "alpine/git", defaultArgs: "--version", isCyberSec: false),
+      dockerImage: "alpine/git", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF05032, icon: "arrow.triangle.branch"),
+    LabTool(
+      id: "ripgrep", name: "ripgrep", category: "CI/CD, Linting & Data",
+      summary: "Blazing-fast recursive text search", binary: "rg", aptPkg: "ripgrep",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xEA580C, icon: "txt:rg"),
+    LabTool(
+      id: "fd", name: "fd", category: "CI/CD, Linting & Data",
+      summary: "Fast user-friendly file finder", binary: "fd", aptPkg: "fd-find",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xA855F7, icon: "txt:fd"),
 
-    // Observability & Perf (8)
+    // Proxies, Mesh & Edge (8)
     LabTool(
-      id: "htop", name: "htop", category: "Observability & Perf",
+      id: "nginx", name: "Nginx", category: "Proxies, Mesh & Edge",
+      summary: "Reverse proxy & web server", binary: "nginx", aptPkg: "nginx",
+      dockerImage: "nginx:alpine", defaultArgs: "nginx -v", isCyberSec: false,
+      accentHex: 0x009639, icon: "txt:N"),
+    LabTool(
+      id: "traefik", name: "Traefik", category: "Proxies, Mesh & Edge",
+      summary: "Cloud-native edge router & proxy", binary: "traefik", aptPkg: "traefik",
+      dockerImage: "traefik:latest", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x24A1C1, icon: "txt:TR"),
+    LabTool(
+      id: "caddy", name: "Caddy", category: "Proxies, Mesh & Edge",
+      summary: "Automatic HTTPS web server", binary: "caddy", aptPkg: "caddy",
+      dockerImage: "caddy:alpine", defaultArgs: "caddy version", isCyberSec: false,
+      accentHex: 0x22C55E, icon: "txt:CD"),
+    LabTool(
+      id: "haproxy", name: "HAProxy", category: "Proxies, Mesh & Edge",
+      summary: "High-availability TCP/HTTP balancer", binary: "haproxy", aptPkg: "haproxy",
+      dockerImage: "haproxy:alpine", defaultArgs: "haproxy -v", isCyberSec: false,
+      accentHex: 0x106DA9, icon: "txt:HA"),
+    LabTool(
+      id: "envoy", name: "Envoy", category: "Proxies, Mesh & Edge",
+      summary: "Modern L7 service proxy", binary: "envoy", aptPkg: "envoy",
+      dockerImage: "envoyproxy/envoy:v1.31-latest", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xAC6199, icon: "txt:EV"),
+    LabTool(
+      id: "cloudflared", name: "Cloudflared", category: "Proxies, Mesh & Edge",
+      summary: "Zero-trust Cloudflare tunnel CLI", binary: "cloudflared", aptPkg: "cloudflared",
+      dockerImage: "cloudflare/cloudflared", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF38020, icon: "cloud.fill"),
+    LabTool(
+      id: "wireguard", name: "WireGuard", category: "Proxies, Mesh & Edge",
+      summary: "Fast modern kernel VPN tunnel", binary: "wg", aptPkg: "wireguard-tools",
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x88171A, icon: "txt:WG"),
+    LabTool(
+      id: "tailscale", name: "Tailscale", category: "Proxies, Mesh & Edge",
+      summary: "Zero-config WireGuard mesh VPN", binary: "tailscale", aptPkg: "tailscale",
+      dockerImage: nil, defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x4B5563, icon: "circle.grid.3x3.fill"),
+
+    // Observability & Load (8)
+    LabTool(
+      id: "htop", name: "htop", category: "Observability & Load",
       summary: "Interactive process & CPU viewer", binary: "htop", aptPkg: "htop",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x22C55E, icon: "cpu.fill"),
     LabTool(
-      id: "btop", name: "btop", category: "Observability & Perf",
+      id: "btop", name: "btop", category: "Observability & Load",
       summary: "Rich system resource monitor", binary: "btop", aptPkg: "btop",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xEC4899, icon: "gauge.with.dots.needle.67percent"),
     LabTool(
-      id: "iotop", name: "iotop", category: "Observability & Perf",
+      id: "iotop", name: "iotop", category: "Observability & Load",
       summary: "Monitor per-process disk I/O", binary: "sudo -n iotop", aptPkg: "iotop",
-      dockerImage: nil, defaultArgs: "--version", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0xF59E0B, icon: "internaldrive.fill"),
     LabTool(
-      id: "iftop", name: "iftop", category: "Observability & Perf",
-      summary: "Display live interface bandwidth", binary: "sudo -n iftop", aptPkg: "iftop",
-      dockerImage: nil, defaultArgs: "-h", isCyberSec: false),
-    LabTool(
-      id: "ncdu", name: "ncdu", category: "Observability & Perf",
+      id: "ncdu", name: "ncdu", category: "Observability & Load",
       summary: "Fast disk usage analyzer", binary: "ncdu", aptPkg: "ncdu",
-      dockerImage: nil, defaultArgs: "-v", isCyberSec: false),
+      dockerImage: nil, defaultArgs: "-v", isCyberSec: false,
+      accentHex: 0x0EA5E9, icon: "chart.pie.fill"),
     LabTool(
-      id: "wrk", name: "wrk", category: "Observability & Perf",
-      summary: "Modern HTTP load benchmarking tool", binary: "wrk", aptPkg: "wrk",
-      dockerImage: "williamyeh/wrk", defaultArgs: "--version", isCyberSec: false),
+      id: "wrk", name: "wrk", category: "Observability & Load",
+      summary: "HTTP load benchmarking tool", binary: "wrk", aptPkg: "wrk",
+      dockerImage: "williamyeh/wrk", defaultArgs: "--version", isCyberSec: false,
+      accentHex: 0x38BDF8, icon: "speedometer"),
     LabTool(
-      id: "hey", name: "hey", category: "Observability & Perf",
-      summary: "HTTP load generator & latency report", binary: "hey", aptPkg: "hey",
-      dockerImage: "williamyeh/hey", defaultArgs: "-h", isCyberSec: false),
+      id: "hey", name: "hey", category: "Observability & Load",
+      summary: "HTTP load & latency generator", binary: "hey", aptPkg: "hey",
+      dockerImage: "williamyeh/hey", defaultArgs: "-h", isCyberSec: false,
+      accentHex: 0x8B5CF6, icon: "bolt.fill"),
     LabTool(
-      id: "promtool", name: "promtool", category: "Observability & Perf",
+      id: "k6", name: "Grafana k6", category: "Observability & Load",
+      summary: "Modern developer load testing", binary: "k6", aptPkg: "k6",
+      dockerImage: "grafana/k6", defaultArgs: "version", isCyberSec: false,
+      accentHex: 0x7D64FF, icon: "txt:k6"),
+    LabTool(
+      id: "promtool", name: "Prometheus", category: "Observability & Load",
       summary: "Validate Prometheus configs & rules", binary: "promtool",
       aptPkg: "prometheus", dockerImage: "prom/prometheus", defaultArgs: "--version",
-      isCyberSec: false),
+      isCyberSec: false, accentHex: 0xE6522C, icon: "flame.fill"),
   ]
 }
 
 struct LabToolsView: View {
   @ObservedObject var store: Workspace
   let mode: LabMode
+  @Binding var category: String
+  @Binding var highlightedToolID: String?
 
-  @ViewState private var targetVM = hostDockerTarget
-  @ViewState private var runtime: ToolRuntime = .docker
-  @ViewState private var category = "All"
   @ViewState private var search = ""
-  @ViewState private var selectedTool: LabTool?
-  @ViewState private var argsText = ""
-  @ViewState private var output = ""
-  @ViewState private var lastLabel = ""
-  @ViewState private var running = false
-  @ViewState private var failed = false
-  @ViewState private var activeProcess: Process?
 
-  private var isHostDocker: Bool { targetVM == hostDockerTarget }
-  private var hostDockerAvailable: Bool { HostDocker.binaryPath() != nil }
   private var allTools: [LabTool] { LabTool.catalog(for: mode) }
   private var categories: [String] {
     var seen = Set<String>()
@@ -567,348 +1223,288 @@ struct LabToolsView: View {
       return catOK && qOK
     }
   }
-  private var runningMachines: [Machine] { store.machines.filter(\.running) }
-  private var activeTool: LabTool { selectedTool ?? allTools[0] }
-  private var effectiveRuntime: ToolRuntime {
-    if isHostDocker { return .docker }
-    return (runtime == .docker && activeTool.dockerImage != nil) ? .docker : .native
-  }
-  private var resolvedCommand: String {
-    activeTool.command(runtime: effectiveRuntime, args: argsText, isHostDocker: isHostDocker)
+  private var groupedTools: [(category: String, items: [LabTool])] {
+    let grouped = Dictionary(grouping: filteredTools, by: \.category)
+    return categories.compactMap { cat in
+      guard let items = grouped[cat], !items.isEmpty else { return nil }
+      return (cat, items)
+    }
   }
 
-  private var quickChecks: [(label: String, icon: String, cmd: String)] {
-    if isHostDocker {
-      return [
-        ("Docker Info", "shippingbox.fill", "docker version --format 'Client {{.Client.Version}} · Server {{.Server.Version}}'"),
-        ("Containers", "square.stack.3d.up", "docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}'"),
-        ("Images", "internaldrive", "docker images --format 'table {{.Repository}}:{{.Tag}}\\t{{.Size}}' | head -n 15"),
-        ("Netshoot", "network", "docker run --rm alpine:3.21 uname -a"),
-      ]
-    }
-    if mode == .cybersec {
-      return [
-        ("Sockets", "dot.radiowaves.left.and.right", "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null"),
-        ("Firewall", "flame.fill", "sudo -n ufw status 2>/dev/null || sudo -n nft list ruleset 2>/dev/null | head -n 25 || echo 'No firewall output'"),
-        ("SSH Config", "key.fill", "grep -E '^(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication|Port)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null || echo 'Default sshd_config'"),
-        ("SUID", "exclamationmark.shield.fill", "find /usr/bin /usr/sbin /bin -perm /6000 -type f 2>/dev/null | sort | head -n 25"),
-      ]
-    }
-    return [
-      ("System", "cpu", "uname -a && free -h"),
-      ("Ports", "network", "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null"),
-      ("Services", "gearshape.2", "systemctl list-units --type=service --state=running --no-pager 2>/dev/null | head -n 20 || rc-status 2>/dev/null"),
-      ("Containers", "shippingbox", "docker ps 2>/dev/null || podman ps 2>/dev/null || kubectl get nodes 2>/dev/null || echo 'No container runtime running'"),
-    ]
-  }
-
-  private func stopActive() {
-    if let proc = activeProcess, proc.isRunning {
-      proc.terminate()
-    }
-    activeProcess = nil
-    running = false
-    failed = true
-    output += (output.isEmpty ? "" : "\n") + "Stopped by user."
-  }
-
-  private func runShell(label: String, command: String) {
-    guard !running else { return }
-    running = true
-    failed = false
-    lastLabel = label
-    output = ""
-    Task {
-      defer {
-        activeProcess = nil
-        running = false
-      }
-      if isHostDocker {
-        let res = await HostDocker.run(command: command) { proc in
-          Task { @MainActor in self.activeProcess = proc }
-        }
-        failed = !res.ok
-        output = res.output
-      } else {
-        do {
-          let out = try await Engine.run(["run", targetVM, "--", "sh", "-c", command])
-          output = out.trimmingCharacters(in: .newlines)
-          if output.isEmpty { output = "(No output)" }
-        } catch {
-          failed = true
-          output = error.localizedDescription
-        }
-      }
+  private static func icon(for category: String) -> String {
+    switch category {
+    case "Network & Recon": "antenna.radiowaves.left.and.right"
+    case "Web & API Security": "globe"
+    case "Exploitation & Red Team": "flame.fill"
+    case "OSINT & Threat Intel": "magnifyingglass.circle.fill"
+    case "Container & Cloud Sec": "cloud.fill"
+    case "Code, Secrets & SAST": "chevron.left.forwardslash.chevron.right"
+    case "Host Hardening & EDR": "shield.checkered"
+    case "Forensics, RE & Malware": "doc.viewfinder.fill"
+    case "Crypto & Identity": "lock.fill"
+    case "Containers & Registries": "shippingbox.fill"
+    case "Kubernetes & Mesh": "hexagon.fill"
+    case "CI/CD & GitOps": "arrow.triangle.2.circlepath"
+    case "IaC & Config": "square.stack.3d.up.fill"
+    case "Linux & Sysadmin": "apple.terminal.fill"
+    case "Observability & Load": "waveform.path.ecg"
+    default: "wrench.and.screwdriver.fill"
     }
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 13) {
-      // Target Picker (Host Docker default — NO VM required!) + Runtime Switcher + Tool Count
-      HStack(spacing: 10) {
-        Picker("Target", selection: $targetVM) {
-          Text(hostDockerAvailable ? "Host Docker (No VM)" : "Host Docker (Not found)")
-            .tag(hostDockerTarget)
-          if !runningMachines.isEmpty {
-            Divider()
-            ForEach(runningMachines) { m in Text("VM: \(m.id) · \(m.distro.name)").tag(m.id) }
+    VStack(alignment: .leading, spacing: 14) {
+      // Enable / Prepare Built-in Sandbox Environment Card
+      if store.labToolsSettingUp {
+        HStack(spacing: 14) {
+          LoadingSpinner()
+          VStack(alignment: .leading, spacing: 3) {
+            Text(store.labToolsStatus ?? "Preparing isolated tool environment…")
+              .font(.system(size: 13.5, weight: .semibold))
+              .foregroundStyle(.white)
+            Text("This runs once and stays ready for all CyberSec and DevOps tools.")
+              .font(.caption)
+              .foregroundStyle(Color.muted)
           }
+          Spacer()
         }
-        .labelsHidden()
-        .frame(width: 225)
-        .glass(9, 0.04)
-
-        if !isHostDocker {
-          HStack(spacing: 2) {
-            ForEach(ToolRuntime.allCases) { r in
-              let active = runtime == r
-              Button {
-                runtime = r
-              } label: {
-                Text(r == .docker ? "Docker" : "Native")
-                  .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                  .foregroundStyle(active ? Color.neon : Color.muted)
-                  .padding(.horizontal, 10)
-                  .frame(height: 26)
-                  .background(
-                    active ? Color.neon.opacity(0.15) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-              }
+        .padding(14)
+        .glass(12, 0.055)
+      } else if !store.labToolsReady {
+        HStack(spacing: 14) {
+          Image(systemName: store.labToolsInstalled ? "cube.box.fill" : "shield.lefthalf.filled")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(Color.neon)
+            .frame(width: 40, height: 40)
+            .background(Color.neon.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+          VStack(alignment: .leading, spacing: 3) {
+            Text(store.labToolsInstalled ? "Tool Environment Stopped" : "Enable Lab Tools")
+              .font(.system(size: 14, weight: .semibold))
+              .foregroundStyle(.white)
+            Text(
+              "Pre-install the built-in ARM64 sandbox once so any tool pulls and launches in its own terminal tab."
+            )
+            .font(.caption)
+            .foregroundStyle(Color.muted)
+            if let err = store.labToolsError {
+              Text(err)
+                .font(.caption)
+                .foregroundStyle(Color.red)
+                .lineLimit(2)
             }
           }
-          .padding(3)
-          .glass(9, 0.04)
-        } else {
-          HStack(spacing: 5) {
-            Circle()
-              .fill(hostDockerAvailable ? Color.neon : Color.orange)
-              .frame(width: 6.5, height: 6.5)
-            Text(hostDockerAvailable ? "Runs via Docker · No VM needed" : "Docker CLI not found")
-              .font(.system(size: 11, weight: .medium))
-              .foregroundStyle(hostDockerAvailable ? Color.muted : Color.orange)
-          }
-        }
-
-        Spacer()
-
-        Text("\(filteredTools.count) / \(allTools.count) tools")
-          .font(.system(size: 11, weight: .semibold, design: .monospaced))
-          .foregroundStyle(Color.neon)
-          .padding(.horizontal, 9).padding(.vertical, 4)
-          .background(Color.neon.opacity(0.12), in: Capsule())
-      }
-
-      // Quick 1-click checks
-      HStack(spacing: 8) {
-        ForEach(quickChecks, id: \.label) { item in
+          Spacer(minLength: 10)
           Button {
-            runShell(label: item.label, command: item.cmd)
+            store.enableLabTools()
           } label: {
-            HStack(spacing: 6) {
-              Image(systemName: item.icon).font(.system(size: 11.5)).foregroundStyle(Color.neon)
-              Text(item.label).font(.system(size: 11.5, weight: .medium))
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 30)
-            .glass(8, 0.035)
+            Label(
+              store.labToolsInstalled ? "Start Environment" : "Enable Lab Tools",
+              systemImage: "play.fill")
           }
-          .disabled(running)
+          .buttonStyle(MainButton())
         }
+        .padding(14)
+        .glass(12, 0.05)
       }
 
-      // Category pills + Search
-      HStack(spacing: 8) {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 5) {
-            ForEach(["All"] + categories, id: \.self) { cat in
-              let active = category == cat
-              Button {
-                category = cat
-              } label: {
-                Text(cat)
-                  .font(.system(size: 11, weight: active ? .semibold : .medium))
-                  .foregroundStyle(active ? Color.neon : Color.muted)
-                  .padding(.horizontal, 9).frame(height: 26)
-                  .background(
-                    active ? Color.neon.opacity(0.15) : Color.white.opacity(0.035),
-                    in: Capsule())
-              }
-            }
-          }
-        }
-        HStack(spacing: 5) {
-          Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Color.muted)
-          TextField("Search tools…", text: $search)
+      // Clean Search Toolbar
+      HStack(spacing: 10) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 12.5))
+            .foregroundStyle(Color.muted)
+          TextField("Search \(allTools.count) tools…", text: $search)
             .textFieldStyle(.plain)
-            .font(.system(size: 12))
+            .font(.system(size: 13))
           if !search.isEmpty {
             Button {
               search = ""
             } label: {
-              Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Color.muted)
+              Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.muted)
             }
           }
         }
-        .padding(.horizontal, 9)
-        .frame(width: 165, height: 30)
-        .glass(9, 0.045)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 38)
+        .glass(10, 0.045)
+
+        if store.labToolsReady {
+          HStack(spacing: 6) {
+            Circle().fill(Color.green).frame(width: 7, height: 7)
+            Text("Sandbox Ready")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Color.green)
+          }
+          .padding(.horizontal, 12)
+          .frame(height: 38)
+          .background(Color.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+        }
+
+        Text("\(filteredTools.count) tools")
+          .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+          .foregroundStyle(Color.neon)
+          .padding(.horizontal, 12)
+          .frame(height: 38)
+          .glass(10, 0.04)
       }
 
-      // Tool Catalog Grid
-      ScrollView {
-        LazyVGrid(
-          columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8
-        ) {
-          ForEach(filteredTools) { tool in
-            let isSel = activeTool.id == tool.id
-            Button {
-              selectedTool = tool
-              argsText = tool.defaultArgs
-            } label: {
-              VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                  Text(tool.name)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-                  Spacer(minLength: 0)
-                  Text(tool.dockerImage != nil ? "DOCKER" : "ALPINE")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isSel ? Color.neon : Color.muted)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(
-                      (isSel ? Color.neon : Color.white).opacity(0.10), in: Capsule())
-                }
-                Text(tool.summary)
-                  .font(.caption2)
-                  .foregroundStyle(Color.muted)
-                  .lineLimit(1)
+      // Two-Column Master-Detail: Vertical Scrollable Categories + Right Scrollable Tools Grid
+      HStack(alignment: .top, spacing: 14) {
+        // Left Vertical Category Sidebar
+        ScrollView(.vertical, showsIndicators: true) {
+          VStack(alignment: .leading, spacing: 4) {
+            categoryRow(
+              id: "All", title: "All Categories", icon: "square.grid.2x2.fill",
+              count: allTools.count)
+            Divider().padding(.vertical, 4).opacity(0.45)
+            ForEach(categories, id: \.self) { cat in
+              let cnt = allTools.filter { $0.category == cat }.count
+              categoryRow(id: cat, title: cat, icon: Self.icon(for: cat), count: cnt)
+            }
+          }
+          .padding(8)
+        }
+        .frame(width: 224)
+        .frame(maxHeight: .infinity)
+        .glass(13, 0.035)
+
+        // Right Scrollable Tools List
+        ScrollViewReader { proxy in
+          ScrollView(.vertical, showsIndicators: true) {
+            if groupedTools.isEmpty {
+              HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.muted)
+                Text("No tools match \"\(search)\"")
+                  .font(.system(size: 13)).foregroundStyle(Color.muted)
+                Spacer()
+                Button("Clear") { search = "" }
+                  .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.neon)
               }
-              .padding(.horizontal, 10)
-              .padding(.vertical, 8)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .modifier(Highlight(active: isSel))
-            }
-          }
-        }
-        .padding(1)
-      }
-      .frame(height: 196)
-
-      // Runner Panel
-      VStack(alignment: .leading, spacing: 9) {
-        HStack(spacing: 8) {
-          Text(activeTool.name).font(.system(size: 13.5, weight: .bold))
-          Text(activeTool.category)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.muted)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Color.white.opacity(0.06), in: Capsule())
-          if !isHostDocker && runtime == .docker && activeTool.dockerImage == nil {
-            Text("Runs natively on VM")
-              .font(.system(size: 10, design: .monospaced))
-              .foregroundStyle(Color.orange)
-          }
-          Spacer()
-          if !isHostDocker && effectiveRuntime == .native {
-            Button("Install") {
-              runShell(label: "Install \(activeTool.name)", command: activeTool.installCommand())
-            }
-            .buttonStyle(QuietButton())
-            .disabled(running)
-          }
-          if running && isHostDocker {
-            Button {
-              stopActive()
-            } label: {
-              Label("Stop", systemImage: "stop.fill").foregroundStyle(Color.red)
-            }
-            .buttonStyle(QuietButton())
-          }
-          Button {
-            runShell(label: activeTool.name, command: resolvedCommand)
-          } label: {
-            if running {
-              ProgressView().controlSize(.small)
+              .padding(16)
+              .glass(12, 0.035)
             } else {
-              Label("Run in Docker", systemImage: "play.fill")
+              VStack(alignment: .leading, spacing: 20) {
+                ForEach(groupedTools, id: \.category) { section in
+                  VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                      Image(systemName: Self.icon(for: section.category))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.neon)
+                      Cap(section.category)
+                      Text("\(section.items.count)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.neon)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.neon.opacity(0.13), in: Capsule())
+                      Spacer()
+                    }
+                    LazyVGrid(
+                      columns: [GridItem(.adaptive(minimum: 250, maximum: 460), spacing: 10)],
+                      spacing: 10
+                    ) {
+                      ForEach(section.items) { tool in
+                        Button {
+                          highlightedToolID = tool.id
+                          store.launchTool(tool)
+                        } label: {
+                          HStack(spacing: 11) {
+                            ToolLogo(tool: tool, size: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                              Text(tool.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                              Text(tool.summary)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color.muted)
+                                .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "apple.terminal")
+                              .font(.system(size: 12.5, weight: .medium))
+                              .foregroundStyle(
+                                highlightedToolID == tool.id ? Color.neon : Color.muted)
+                          }
+                          .padding(.horizontal, 12)
+                          .padding(.vertical, 10)
+                          .frame(maxWidth: .infinity, alignment: .leading)
+                          .modifier(Highlight(active: highlightedToolID == tool.id))
+                        }
+                        .id(tool.id)
+                        .help("Open interactive \(tool.name) session")
+                      }
+                    }
+                  }
+                }
+              }
+              .padding(.trailing, 6)
+              .padding(.bottom, 16)
             }
           }
-          .buttonStyle(MainButton())
-          .disabled(running)
-        }
-
-        TextField("Arguments", text: $argsText)
-          .textFieldStyle(.plain)
-          .font(.system(size: 12, design: .monospaced))
-          .padding(.horizontal, 10).frame(height: 32).glass(8, 0.05)
-          .onSubmit { runShell(label: activeTool.name, command: resolvedCommand) }
-
-        Text("$ \(resolvedCommand)")
-          .font(.system(size: 11, design: .monospaced))
-          .foregroundStyle(Color.neon.opacity(0.9))
-          .lineLimit(1)
-          .truncationMode(.middle)
-
-        // Output Console
-        HStack {
-          Text(lastLabel.isEmpty ? "Output" : lastLabel)
-            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-            .foregroundStyle(Color.muted)
-          if !lastLabel.isEmpty && !running {
-            Text(failed ? "ERROR" : "OK")
-              .font(.system(size: 9, weight: .bold, design: .monospaced))
-              .foregroundStyle(failed ? Color.red : Color.neon)
-              .padding(.horizontal, 6).padding(.vertical, 2)
-              .background((failed ? Color.red : Color.neon).opacity(0.14), in: Capsule())
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .onAppear {
+            if let id = highlightedToolID {
+              DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                withAnimation(.easeOut(duration: 0.25)) {
+                  proxy.scrollTo(id, anchor: .center)
+                }
+              }
+            }
           }
-          Spacer()
-          if !output.isEmpty {
-            Button("Copy Output") {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(output, forType: .string)
+          .onChange(of: highlightedToolID) { _, id in
+            if let id {
+              withAnimation(.easeOut(duration: 0.25)) {
+                proxy.scrollTo(id, anchor: .center)
+              }
             }
-            .font(.caption.weight(.medium)).foregroundStyle(Color.neon)
-            Button("Clear") {
-              output = ""
-              lastLabel = ""
-            }
-            .font(.caption).foregroundStyle(Color.muted)
           }
         }
-        ScrollView {
-          Text(
-            output.isEmpty
-              ? "Click Run in Docker to execute \(activeTool.name) in an isolated container\(isHostDocker ? " (no VM needed)" : " on \(targetVM)")."
-              : output
-          )
-          .font(.system(size: 11, design: .monospaced))
-          .foregroundStyle(failed ? Color.red : .white.opacity(0.9))
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(height: 120)
       }
-      .padding(13)
-      .glass(12, 0.04)
+      .frame(maxHeight: .infinity)
     }
-    .onAppear {
-      if targetVM.isEmpty { targetVM = hostDockerTarget }
-      if selectedTool == nil || selectedTool?.isCyberSec != (mode == .cybersec) {
-        selectedTool = allTools.first
-        argsText = allTools.first?.defaultArgs ?? ""
-        category = "All"
-        search = ""
-        output = ""
-        lastLabel = ""
-      }
-    }
+    .frame(maxHeight: .infinity, alignment: .top)
     .onChange(of: mode) { _, _ in
-      selectedTool = allTools.first
-      argsText = allTools.first?.defaultArgs ?? ""
-      category = "All"
       search = ""
-      output = ""
-      lastLabel = ""
+    }
+  }
+
+  private func categoryRow(id: String, title: String, icon: String, count: Int) -> some View {
+    let active = category == id
+    return Button {
+      category = id
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: icon)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(active ? Color.neon : Color.muted)
+          .frame(width: 18)
+        Text(title)
+          .font(.system(size: 12, weight: active ? .semibold : .medium))
+          .foregroundStyle(active ? .white : Color.muted)
+          .lineLimit(1)
+          .truncationMode(.tail)
+        Spacer(minLength: 4)
+        Text("\(count)")
+          .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+          .foregroundStyle(active ? Color.neon : .white.opacity(0.45))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(
+            (active ? Color.neon : Color.white).opacity(active ? 0.16 : 0.06),
+            in: Capsule())
+      }
+      .padding(.horizontal, 10)
+      .frame(height: 34)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        active ? Color.neon.opacity(0.13) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .stroke(active ? Color.neon.opacity(0.32) : .clear, lineWidth: 0.8))
     }
   }
 }

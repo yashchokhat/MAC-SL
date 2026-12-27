@@ -65,6 +65,12 @@ const DISTROS: &[&str] = &[
     "alpine-3.22",
     "alpine-3.21",
     "experimental/almalinux-kitten-10",
+    "buildkit",
+    "apptainer",
+    "apptainer-rootful",
+    "faasd",
+    "homebrew-linux",
+    "experimental/u7s",
 ];
 const CATALOG_OUTPUT: &[u8] = b"\
 ubuntu-24.04\n\
@@ -115,10 +121,16 @@ fedora-41\n\
 alpine-3.23\n\
 alpine-3.22\n\
 alpine-3.21\n\
-experimental/almalinux-kitten-10\n";
+experimental/almalinux-kitten-10\n\
+buildkit\n\
+apptainer\n\
+apptainer-rootful\n\
+faasd\n\
+homebrew-linux\n\
+experimental/u7s\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -277,6 +289,7 @@ struct ExtraOpts {
     dns: String,
     gui: &'static str,
     desktop: &'static str,
+    network: &'static str,
 }
 fn gui_port_for(name: &str) -> u16 {
     let mut hash: u32 = 2166136261;
@@ -297,9 +310,10 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
             dns: "auto".into(),
             gui: "0",
             desktop: "xfce",
+            network: "internet",
         });
     }
-    if a.len() != 3 && a.len() != 6 && a.len() != 7 && a.len() != 8 {
+    if !matches!(a.len(), 3 | 6 | 7 | 8 | 9) {
         return Err(USAGE.into());
     }
     let rosetta = match a[0].as_str() {
@@ -347,6 +361,15 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
     } else {
         "xfce"
     };
+    let network = if a.len() >= 9 {
+        match a[8].as_str() {
+            "internet" => "internet",
+            "private" => "private",
+            _ => return Err("Invalid network mode. Use internet or private.".into()),
+        }
+    } else {
+        "internet"
+    };
     Ok(ExtraOpts {
         rosetta,
         nested,
@@ -356,6 +379,7 @@ fn parse_extra(a: &[String]) -> Result<ExtraOpts> {
         dns,
         gui,
         desktop,
+        network,
     })
 }
 fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, name: &str, home_dir: &str) {
@@ -388,10 +412,13 @@ fn append_extra(args: &mut Vec<String>, opts: &ExtraOpts, name: &str, home_dir: 
     if opts.dns != "auto" {
         args.push(format!("--dns={}", opts.dns));
     }
+    if opts.network == "private" {
+        args.push("--set=.hostResolver.enabled=false".into());
+    }
     let _ = name;
 }
 fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
-    if !(a.len() == 5 || a.len() == 8 || a.len() == 11 || a.len() == 12 || a.len() == 13)
+    if !matches!(a.len(), 5 | 8 | 11 | 12 | 13 | 14)
         || !valid(&a[0])
         || !DISTROS.contains(&a[1].as_str())
     {
@@ -427,7 +454,7 @@ fn config(a: &[String], home_dir: &str) -> Result<(Vec<String>, ExtraOpts)> {
     Ok((args, extra))
 }
 fn edit_args(a: &[String], home_dir: &str) -> Result<(Vec<String>, u32, ExtraOpts)> {
-    if !(a.len() == 7 || a.len() == 10 || a.len() == 11 || a.len() == 12) || !valid(&a[0]) {
+    if !matches!(a.len(), 7 | 10 | 11 | 12 | 13) || !valid(&a[0]) {
         return Err(USAGE.into());
     }
     let (cpus, ram, disk) = check_resources(&a[1], &a[2], &a[3])?;
@@ -930,9 +957,7 @@ fn run(a: &[String]) -> Result<()> {
             }
         }
         let remote_cmdline = workflow::build_remote_argv(cmd_args);
-        if let Some(mut ssh_cmd) =
-            fastpath::direct_ssh_command(&vm_dir, &name, std::slice::from_ref(&remote_cmdline))
-        {
+        if let Some(mut ssh_cmd) = fastpath::direct_ssh_command(&vm_dir, &name, cmd_args, false) {
             let status = ssh_cmd.status().map_err(|e| e.to_string())?;
             std::process::exit(status.code().unwrap_or(1));
         }
@@ -1144,7 +1169,7 @@ fn run(a: &[String]) -> Result<()> {
                 };
                 writeln!(
                     file,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     a[2],
                     a[3],
                     a[4],
@@ -1157,7 +1182,8 @@ fn run(a: &[String]) -> Result<()> {
                     extra.dns,
                     extra.gui,
                     gui_port,
-                    extra.desktop
+                    extra.desktop,
+                    extra.network
                 )
                 .map_err(|e| e.to_string())?;
                 let status = cmd.status();
@@ -1166,6 +1192,14 @@ fn run(a: &[String]) -> Result<()> {
                 }
                 if !status.map_err(|e| e.to_string())?.success() {
                     return Err("Linux setup failed.".into());
+                }
+                if extra.network == "private" && yaml.is_file() && !yaml.is_symlink() {
+                    let priv_block = "\nprovision:\n- mode: system\n  script: |\n    #!/bin/sh\n    ip route del default 2>/dev/null || true\n    ip -6 route del default 2>/dev/null || true\n";
+                    if let Ok(existing_yaml) = fs::read_to_string(&yaml) {
+                        if !existing_yaml.contains("ip route del default") {
+                            let _ = fs::write(&yaml, format!("{existing_yaml}{priv_block}"));
+                        }
+                    }
                 }
                 return Ok(());
             }
@@ -1221,8 +1255,15 @@ fn run(a: &[String]) -> Result<()> {
                 } else {
                     "xfce"
                 };
+                let net_val = if a.len() >= 14 {
+                    extra.network
+                } else if parts.get(13) == Some(&"private") {
+                    "private"
+                } else {
+                    "internet"
+                };
                 let updated = format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                     parts[0],
                     a[2],
                     a[3],
@@ -1235,7 +1276,8 @@ fn run(a: &[String]) -> Result<()> {
                     extra.dns,
                     gui_flag,
                     gui_port,
-                    desktop_val
+                    desktop_val,
+                    net_val
                 );
                 fs::write(&spec, updated).map_err(|e| e.to_string())?;
                 return Ok(());
@@ -1555,6 +1597,12 @@ sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
                         vm_dir.join("ssh.config").to_str().unwrap_or(""),
                         "-N",
                         "-o",
+                        "ControlMaster=no",
+                        "-o",
+                        "ControlPath=none",
+                        "-o",
+                        "ControlPersist=no",
+                        "-o",
                         "ExitOnForwardFailure=yes",
                         "-o",
                         "ServerAliveInterval=15",
@@ -1672,44 +1720,65 @@ case "$GUI_DE" in
 esac
 
 if ! command -v "$DE_CHECK" >/dev/null 2>&1 || ! command -v Xvnc >/dev/null 2>&1 || ! command -v websockify >/dev/null 2>&1; then
+  echo "[1/4] Preparing package manager…"
   if command -v apt-get >/dev/null 2>&1; then
-    sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    for _ in $(seq 1 90); do
+      if ! sudo fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1 \
+         && ! pgrep -x apt-get >/dev/null 2>&1 && ! pgrep -x dpkg >/dev/null 2>&1; then
+        break
+      fi
+      echo "Waiting for background OS updates (apt/dpkg) to finish…"
+      sleep 2
+    done
+    sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+    sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -f -y >/dev/null 2>&1 || true
+    echo "[2/4] Updating package index and installing $GUI_DE desktop…"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 update -qq
     case "$GUI_DE" in
       gnome)
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ubuntu-desktop-minimal gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify \
-          || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y gnome-core gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y ubuntu-desktop-minimal gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify \
+          || sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y gnome-core gnome-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify \
+          || sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
         ;;
       kde)
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kde-plasma-desktop konsole dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y kde-plasma-desktop konsole dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify \
+          || sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
         ;;
       *)
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify
         ;;
     esac
   elif command -v dnf >/dev/null 2>&1; then
+    echo "[2/4] Installing $GUI_DE desktop via dnf…"
     case "$GUI_DE" in
-      gnome) sudo dnf install -y @gnome-desktop tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
-      kde)   sudo dnf install -y @kde-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
-      *)     sudo dnf install -y @xfce-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils || sudo dnf install -y xfce4-session xfce4-terminal tigervnc-server novnc python3-websockify ;;
+      gnome) sudo dnf install -y @gnome-desktop tigervnc-server novnc python3-websockify xorg-x11-server-utils || sudo dnf install -y xfce4-session xfce4-terminal tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
+      kde)   sudo dnf install -y @kde-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils || sudo dnf install -y xfce4-session xfce4-terminal tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
+      *)     sudo dnf install -y @xfce-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils || sudo dnf install -y xfce4-session xfce4-terminal tigervnc-server novnc python3-websockify xorg-x11-server-utils ;;
     esac
   elif command -v pacman >/dev/null 2>&1; then
+    echo "[2/4] Installing $GUI_DE desktop via pacman…"
     case "$GUI_DE" in
       gnome) sudo pacman -Sy --noconfirm gnome gnome-terminal tigervnc novnc python-websockify xorg-xset ;;
       kde)   sudo pacman -Sy --noconfirm plasma-desktop konsole tigervnc novnc python-websockify xorg-xset ;;
       *)     sudo pacman -Sy --noconfirm xfce4 xfce4-terminal tigervnc novnc python-websockify xorg-xset ;;
     esac
   elif command -v zypper >/dev/null 2>&1; then
+    echo "[2/4] Installing $GUI_DE desktop via zypper…"
     case "$GUI_DE" in
       gnome) sudo zypper -n install -t pattern gnome && sudo zypper -n install tigervnc novnc python3-websockify ;;
       kde)   sudo zypper -n install -t pattern kde_plasma && sudo zypper -n install tigervnc novnc python3-websockify ;;
       *)     sudo zypper -n install -t pattern xfce && sudo zypper -n install tigervnc novnc python3-websockify ;;
     esac
   elif command -v apk >/dev/null 2>&1; then
+    echo "[2/4] Installing XFCE4 desktop via apk…"
     sudo apk add xfce4 xfce4-terminal dbus-x11 tigervnc novnc py3-websockify xset
+  elif command -v emerge >/dev/null 2>&1; then
+    echo "Gentoo requires compiling desktop packages. Click 'Run in Terminal' to complete setup interactively." >&2; exit 1
   else
-    echo "Unsupported package manager for automatic desktop setup." >&2; exit 1
+    echo "Unsupported package manager. Click 'Run in Terminal' to install a desktop interactively." >&2; exit 1
   fi
 fi
+echo "[3/4] Configuring private display bridge…"
 
 NOVNC_DIR=""
 for d in /usr/share/novnc /usr/share/webapps/novnc /usr/share/noVNC; do
@@ -1907,9 +1976,12 @@ echo DESKTOP_READY
                 return fastpath::prefetch_image(&yaml, &cache_dir);
             }
             "shell" | "tty" => {
-                if let Some(mut ssh_cmd) =
-                    fastpath::direct_ssh_command(&home.join(name), name, &a[2..])
-                {
+                if let Some(mut ssh_cmd) = fastpath::direct_ssh_command(
+                    &home.join(name),
+                    name,
+                    &a[2..],
+                    op == "tty" && a.len() > 2,
+                ) {
                     if op == "tty" {
                         return terminal(ssh_cmd);
                     }
@@ -2091,6 +2163,32 @@ mod tests {
         a[2] = "4".into();
         a[1] = "https://example.org".into();
         assert!(config(&a, "/Users/demo").is_err());
+    }
+    #[test]
+    fn private_network_flag_and_validation() {
+        let priv_args = [
+            "secbox",
+            "debian-13",
+            "2",
+            "2",
+            "24",
+            "0",
+            "0",
+            "none",
+            "default",
+            "0",
+            "auto",
+            "0",
+            "xfce",
+            "private",
+        ]
+        .map(String::from);
+        let (args, extra) = config(&priv_args, "/Users/demo").unwrap();
+        assert_eq!(extra.network, "private");
+        assert!(args.contains(&"--set=.hostResolver.enabled=false".to_string()));
+        let mut bad = priv_args.clone();
+        bad[13] = "lan-only".into();
+        assert!(config(&bad, "/Users/demo").is_err());
     }
     #[test]
     fn edit_validation() {

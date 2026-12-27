@@ -151,7 +151,7 @@ pub fn wait_for_guest_ready(vm_dir: &Path, name: &str, timeout: Duration) -> Res
     let probe_args = vec!["true".to_string()];
     let mut last_err = String::from("Guest did not respond to SSH readiness probe.");
     while Instant::now() < deadline {
-        if let Some(mut cmd) = fastpath::direct_ssh_command(vm_dir, name, &probe_args) {
+        if let Some(mut cmd) = fastpath::direct_ssh_command(vm_dir, name, &probe_args, false) {
             match cmd.output() {
                 Ok(out) if out.status.success() => return Ok(()),
                 Ok(out) => {
@@ -593,14 +593,15 @@ mod tests {
         let c = cache.clone();
         let handle = thread::spawn(move || serve(&r, &h, &c));
 
-        for _ in 0..40 {
-            if root.join("msl.sock").exists() {
+        let mut ping = None;
+        for _ in 0..60 {
+            if let Ok(resp) = query(&root, "ping") {
+                ping = Some(resp);
                 break;
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(20));
         }
-
-        assert_eq!(query(&root, "ping").unwrap(), "PONG\n");
+        assert_eq!(ping.as_deref(), Some("PONG\n"));
         let cat = query(&root, "catalog").unwrap();
         assert_eq!(cat.as_bytes(), CATALOG_OUTPUT);
         let info = query(&root, "info").unwrap();

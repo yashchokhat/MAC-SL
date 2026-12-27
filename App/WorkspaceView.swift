@@ -53,12 +53,17 @@ struct Actions: View {
 struct SidebarFooterRow: View {
   let title: String
   let icon: String
+  let active: Bool
   let disabled: Bool
   let action: () -> Void
   @ViewState private var hover = false
-  init(_ title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) {
+  init(
+    _ title: String, icon: String, active: Bool = false, disabled: Bool = false,
+    action: @escaping () -> Void
+  ) {
     self.title = title
     self.icon = icon
+    self.active = active
     self.disabled = disabled
     self.action = action
   }
@@ -68,17 +73,22 @@ struct SidebarFooterRow: View {
         Image(systemName: icon)
           .font(.system(size: 13.5, weight: .medium))
           .frame(width: 18)
-          .foregroundStyle(hover ? Color.neon : .white.opacity(0.72))
+          .foregroundStyle((active || hover) ? Color.neon : .white.opacity(0.72))
         Text(title)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(hover ? .white : .white.opacity(0.84))
+          .font(.system(size: 13, weight: active ? .semibold : .medium))
+          .foregroundStyle((active || hover) ? .white : .white.opacity(0.84))
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 10)
       .frame(height: 32)
       .background(
-        hover ? Color.white.opacity(0.075) : Color.clear,
+        active
+          ? Color.neon.opacity(0.14)
+          : (hover ? Color.white.opacity(0.075) : Color.clear),
         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .stroke(active ? Color.neon.opacity(0.45) : .clear, lineWidth: 0.8))
       .contentShape(Rectangle())
     }
     .disabled(disabled)
@@ -464,11 +474,18 @@ struct Sidebar: View {
       }
       Divider()
       VStack(alignment: .leading, spacing: 4) {
-        SidebarFooterRow(l10n.t("benchmark"), icon: "speedometer", disabled: store.busy != nil) {
-          store.benchmark = true
+        SidebarFooterRow(
+          l10n.t("benchmark"), icon: "speedometer",
+          active: store.selected == nil && store.page == .benchmark,
+          disabled: store.busy != nil
+        ) {
+          store.openPage(.benchmark)
         }
-        SidebarFooterRow(l10n.t("settings"), icon: "gearshape") {
-          store.settings = true
+        SidebarFooterRow(
+          l10n.t("settings"), icon: "gearshape",
+          active: store.selected == nil && store.page == .settings
+        ) {
+          store.openPage(.settings)
         }
         SidebarFooterRow(l10n.t("about_macsl"), icon: "info.circle", disabled: store.busy != nil) {
           store.showTour = true
@@ -530,7 +547,7 @@ private enum DistroCategory: String, CaseIterable {
     "Ubuntu", "Debian", "Fedora", "Arch Linux", "Alpine", "Docker",
   ]
   private static let containerNames: Set<String> = [
-    "Docker", "K3s", "Podman", "Kubernetes",
+    "Docker", "K3s", "Podman", "Kubernetes", "BuildKit", "Apptainer", "faasd",
   ]
 
   func includes(_ d: Distro) -> Bool {
@@ -548,7 +565,8 @@ struct Setup: View {
   @ObservedObject private var l10n = L10n.shared
   @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var distro = Distro.all[0]
-  @ViewState private var category: DistroCategory = .popular
+  @ViewState private var step = 0
+  @ViewState private var category: DistroCategory = .all
   @ViewState private var search = ""
   @ViewState private var showAdvanced = false
   @ViewState private var name = "ubuntu"
@@ -561,6 +579,7 @@ struct Setup: View {
   @ViewState private var desktopEnv: DesktopEnvironment = .xfce
   @ViewState private var guiUser = ""
   @ViewState private var guiPass = ""
+  @ViewState private var privateNetwork = false
   @ViewState private var edited = false
   @ViewState private var initialized = false
   @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
@@ -700,6 +719,15 @@ struct Setup: View {
             .glass(999, 0.05)
           }
 
+          // Stepper (shown after leaving first page for a cleaner landing view)
+          if step > 0 {
+            FlowStepper(
+              steps: ["Select OS", "Resources & Config", "Review & Launch"],
+              current: $step,
+              canAdvance: { s in s == 0 ? valid : true })
+          }
+
+          if step == 0 {
           // OS Selector with Category Tabs + Inline Search
           VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 10) {
@@ -822,7 +850,9 @@ struct Setup: View {
               }
             }
           }
+          }
 
+          if step == 1 {
           // Resources with Segmented Presets
           VStack(spacing: 11) {
             HStack {
@@ -1024,6 +1054,68 @@ struct Setup: View {
             }
           }
 
+          // Network Connectivity (Internet NAT vs Private Offline)
+          VStack(alignment: .leading, spacing: 10) {
+            Cap("Network Access")
+            HStack(spacing: 12) {
+              Button {
+                privateNetwork = false
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "globe")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(!privateNetwork ? Color.neon : .white.opacity(0.75))
+                    .frame(width: 38, height: 38)
+                    .background(
+                      (!privateNetwork ? Color.neon.opacity(0.14) : Color.white.opacity(0.06)),
+                      in: RoundedRectangle(cornerRadius: 10))
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text("Internet (NAT)").font(.system(size: 13.5, weight: .semibold))
+                    Text("Normal outbound internet for updates & packages")
+                      .font(.caption).foregroundStyle(Color.muted)
+                  }
+                  Spacer(minLength: 0)
+                  Image(systemName: !privateNetwork ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(!privateNetwork ? Color.neon : .white.opacity(0.22))
+                }
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Highlight(active: !privateNetwork))
+              }
+              Button {
+                privateNetwork = true
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(privateNetwork ? Color.neon : .white.opacity(0.75))
+                    .frame(width: 38, height: 38)
+                    .background(
+                      (privateNetwork ? Color.neon.opacity(0.14) : Color.white.opacity(0.06)),
+                      in: RoundedRectangle(cornerRadius: 10))
+                  VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                      Text("Private (Offline)").font(.system(size: 13.5, weight: .semibold))
+                      Text("ISOLATED")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(privateNetwork ? Color.neon : Color.muted)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(
+                          privateNetwork ? Color.neon.opacity(0.15) : Color.white.opacity(0.06),
+                          in: Capsule())
+                    }
+                    Text("No outbound internet or DNS · local host access only")
+                      .font(.caption).foregroundStyle(Color.muted)
+                  }
+                  Spacer(minLength: 0)
+                  Image(systemName: privateNetwork ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(privateNetwork ? Color.neon : .white.opacity(0.22))
+                }
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Highlight(active: privateNetwork))
+              }
+            }
+          }
+
           // Collapsible Advanced Virtualization Options
           VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -1087,6 +1179,48 @@ struct Setup: View {
             }
           }
           .glass(12, 0.035)
+          }
+
+          if step == 2 {
+            let effectiveGUI = distro.supportsGUI && guiMode
+            VStack(alignment: .leading, spacing: 14) {
+              Cap("Ready to Launch")
+              HStack(spacing: 16) {
+                DistroIcon(d: distro)
+                  .scaleEffect(1.3)
+                  .frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(name).font(.system(size: 24, weight: .bold))
+                  Text("\(distro.name) \(distro.version) · ARM64")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.muted)
+                }
+                Spacer()
+                Button("Change OS") { step = 0 }.buttonStyle(QuietButton())
+                Button("Edit Config") { step = 1 }.buttonStyle(QuietButton())
+              }
+              .padding(18)
+              .glass(14, 0.05)
+
+              LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 220, maximum: 420), spacing: 12)],
+                spacing: 12
+              ) {
+                reviewTile("CPU", "cpu", "\(cpu) vCPU")
+                reviewTile("Memory", "memorychip", "\(ram) GiB RAM")
+                reviewTile("Disk Limit", "internaldrive", "\(disk) GiB")
+                reviewTile(
+                  "Mode", effectiveGUI ? "macwindow" : "apple.terminal.fill",
+                  effectiveGUI ? "GUI + CLI (\(desktopEnv.label))" : "CLI Only")
+                reviewTile(
+                  "Network", privateNetwork ? "lock.shield.fill" : "globe",
+                  privateNetwork ? "Private (Offline)" : "Internet (NAT)")
+                reviewTile(
+                  "Virtualization", "square.stack.3d.up",
+                  "Rosetta: \(rosetta ? "On" : "Off") · KVM: \(nested ? "On" : "Off")")
+              }
+            }
+          }
         }.padding(.horizontal, 32).padding(.vertical, 22).frame(maxWidth: 980).frame(
           maxWidth: .infinity)
       }
@@ -1094,6 +1228,14 @@ struct Setup: View {
       // Rich Sticky Footer Summary Bar
       HStack(spacing: 12) {
         let effectiveGUI = distro.supportsGUI && guiMode
+        if step > 0 {
+          Button {
+            step -= 1
+          } label: {
+            Label("Back", systemImage: "chevron.left")
+          }
+          .buttonStyle(QuietButton())
+        }
         DistroIcon(d: distro)
           .scaleEffect(0.76)
           .frame(width: 28, height: 28)
@@ -1119,24 +1261,56 @@ struct Setup: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(Color.neon.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+          if privateNetwork {
+            Label("Private", systemImage: "lock.shield.fill")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(Color.orange)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 4)
+              .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+          }
         }
         .padding(.leading, 4)
         Spacer()
-        Button {
-          store.launch(
-            name,
-            create: [
-              distro.id, String(cpu), String(ram), String(disk),
-              rosetta ? "1" : "0", nested ? "1" : "0", "none",
-              "default", "0", "auto", effectiveGUI ? "1" : "0", desktopEnv.rawValue,
-            ],
-            desktopEnv: effectiveGUI ? desktopEnv : nil,
-            guiUser: effectiveGUI ? guiUser : "",
-            guiPass: effectiveGUI ? guiPass : "")
-        } label: {
-          Label(l10n.t("start_linux"), systemImage: "play.fill")
-        }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
-          .keyboardShortcut(.defaultAction)
+        if step == 0 {
+          Button {
+            step = 1
+          } label: {
+            HStack(spacing: 6) {
+              Text("Next: Resources & Config")
+              Image(systemName: "arrow.right")
+            }
+          }
+          .buttonStyle(MainButton())
+          .disabled(!valid)
+        } else if step == 1 {
+          Button {
+            step = 2
+          } label: {
+            HStack(spacing: 6) {
+              Text("Next: Review & Launch")
+              Image(systemName: "arrow.right")
+            }
+          }
+          .buttonStyle(MainButton())
+        } else {
+          Button {
+            store.launch(
+              name,
+              create: [
+                distro.id, String(cpu), String(ram), String(disk),
+                rosetta ? "1" : "0", nested ? "1" : "0", "none",
+                "default", "0", "auto", effectiveGUI ? "1" : "0", desktopEnv.rawValue,
+                privateNetwork ? "private" : "internet",
+              ],
+              desktopEnv: effectiveGUI ? desktopEnv : nil,
+              guiUser: effectiveGUI ? guiUser : "",
+              guiPass: effectiveGUI ? guiPass : "")
+          } label: {
+            Label(l10n.t("start_linux"), systemImage: "play.fill")
+          }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
+            .keyboardShortcut(.defaultAction)
+        }
       }
       .padding(.horizontal, 32)
       .padding(.vertical, 14)
@@ -1153,6 +1327,26 @@ struct Setup: View {
     }.onChange(of: store.machines.count) { _, _ in suggest() }.onChange(of: preset) { _, value in
       apply(Profile(rawValue: value) ?? .balanced)
     }
+  }
+  private func reviewTile(_ label: String, _ icon: String, _ value: String) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: icon)
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(Color.neon)
+        .frame(width: 34, height: 34)
+        .glass(9, 0.05)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(label.uppercased())
+          .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+          .foregroundStyle(Color.muted)
+        Text(value)
+          .font(.system(size: 13.5, weight: .semibold))
+          .lineLimit(1)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(14)
+    .glass(12, 0.04)
   }
 }
 struct Overview: View {
@@ -1278,6 +1472,11 @@ struct Overview: View {
           if vm.gui {
             Label("GUI + CLI · \(vm.desktopEnv.label)", systemImage: "macwindow")
               .foregroundStyle(Color.neon)
+              .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.05)
+          }
+          if vm.privateNetwork {
+            Label("Private · Offline", systemImage: "lock.shield.fill")
+              .foregroundStyle(Color.orange)
               .padding(.horizontal, 12).padding(.vertical, 8).glass(10, 0.05)
           }
           Label(
@@ -1514,18 +1713,39 @@ struct ProjectServicesCard: View {
 
       // Shared project folder section
       VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
           Image(systemName: "folder.fill")
             .foregroundStyle(projectMode == "none" ? Color.muted : Color.neon)
-          Text("Shared folder").font(.system(size: 13, weight: .semibold))
-          Spacer()
-          Picker("Access", selection: $projectMode) {
-            Text("Off").tag("none")
-            Text("Read-only").tag("ro")
-            Text("Writable").tag("rw")
+          Text("Shared folder").font(.system(size: 13, weight: .semibold)).fixedSize()
+          Spacer(minLength: 8)
+          HStack(spacing: 8) {
+            Text("Access")
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(Color.muted)
+              .fixedSize()
+            HStack(spacing: 3) {
+              ForEach(
+                [("none", "Off"), ("ro", "Read-only"), ("rw", "Writable")], id: \.0
+              ) { val, label in
+                let active = projectMode == val
+                Button {
+                  projectMode = val
+                } label: {
+                  Text(label)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.ink : .white.opacity(0.78))
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(
+                      active ? Color.neon : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .fixedSize()
+              }
+            }
+            .padding(3)
+            .glass(9, 0.04)
           }
-          .pickerStyle(.segmented)
-          .frame(width: 240)
         }
         if projectMode != "none" {
           HStack(spacing: 8) {
@@ -1841,11 +2061,9 @@ struct MachineView: View {
   }
   var body: some View {
     if let tab = store.active {
-      if store.desktopFullScreen && showingDesktop {
-        LinuxDisplayPane(vm: vm, store: store)
-          .ignoresSafeArea()
-      } else {
-        VStack(spacing: 14) {
+      let fullDesktop = store.desktopFullScreen && showingDesktop
+      VStack(spacing: fullDesktop ? 0 : 14) {
+        if !fullDesktop {
           HStack(spacing: 12) {
             DistroIcon(d: vm.distro)
             VStack(alignment: .leading, spacing: 4) {
@@ -1916,29 +2134,98 @@ struct MachineView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(
               "Machine actions")
           }
-          if showingDesktop {
-            LinuxDisplayPane(vm: vm, store: store).id("gui-\(vm.id)")
-          } else {
-            TerminalPane(session: tab).id(tab.id)
-          }
-          if status {
-            HStack {
-              Label(
-                showingDesktop ? "\(vm.desktopEnv.label) · GUI + CLI · ARM64" : "ARM64",
-                systemImage: "cpu"
-              )
-                .foregroundStyle(Color.neon)
-              Spacer()
-              Text("\(vm.cpu) vCPU   /   \(vm.ram) GiB RAM   /   \(vm.disk) GiB disk")
-            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
-          }
-        }.padding(.horizontal, 20).padding(.bottom, 17).padding(.top, 8)
+        }
+        if showingDesktop {
+          LinuxDisplayPane(vm: vm, store: store).id("gui-\(vm.id)")
+        } else {
+          TerminalPane(session: tab).id(tab.id)
+        }
+        if status && !fullDesktop {
+          HStack {
+            Label(
+              showingDesktop ? "\(vm.desktopEnv.label) · GUI + CLI · ARM64" : "ARM64",
+              systemImage: "cpu"
+            )
+            .foregroundStyle(Color.neon)
+            if vm.privateNetwork {
+              Label("Private · Offline", systemImage: "lock.shield.fill")
+                .foregroundStyle(Color.orange)
+                .padding(.leading, 8)
+            }
+            Spacer()
+            Text("\(vm.cpu) vCPU   /   \(vm.ram) GiB RAM   /   \(vm.disk) GiB disk")
+          }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.muted)
+        }
       }
+      .padding(.horizontal, fullDesktop ? 0 : 20)
+      .padding(.bottom, fullDesktop ? 0 : 17)
+      .padding(.top, fullDesktop ? 0 : 8)
+      .ignoresSafeArea(edges: fullDesktop ? .all : [])
     } else {
       Overview(store: store, vm: vm)
     }
   }
 }
+struct ToolShell: View {
+  let tool: LabTool
+  @ObservedObject var tab: Session
+  @ObservedObject var store: Workspace
+  var body: some View {
+    VStack(spacing: 12) {
+      HStack(spacing: 10) {
+        ToolLogo(tool: tool, size: 32)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(tool.name).font(.headline).lineLimit(1)
+          Text(tool.category).font(.caption).foregroundStyle(Color.muted)
+        }
+        if let msg = tab.loadingMessage {
+          HStack(spacing: 6) {
+            LoadingSpinner().scaleEffect(0.72).frame(width: 16, height: 16)
+            Text(msg)
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(Color.neon)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Color.neon.opacity(0.12), in: Capsule())
+        } else if tab.ended {
+          Text("Ended")
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(Color.muted)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        } else {
+          HStack(spacing: 5) {
+            Circle().fill(Color.green).frame(width: 7, height: 7)
+            Text("Ready")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(Color.green)
+          }
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(Color.green.opacity(0.12), in: Capsule())
+        }
+        Spacer()
+        Button {
+          tab.clearScreen()
+        } label: {
+          Label("Clear", systemImage: "trash")
+        }.buttonStyle(QuietButton())
+        Button {
+          tab.connect()
+        } label: {
+          Label("Restart", systemImage: "arrow.clockwise")
+        }.buttonStyle(QuietButton())
+        Button("New tab") { store.launchTool(tool) }.buttonStyle(QuietButton())
+        Button(tab.ended ? "Close" : "Stop & Close") { store.close(tab) }.buttonStyle(QuietButton())
+      }
+      TerminalPane(session: tab).id(tab.id)
+    }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 17)
+  }
+}
+
 struct TabStrip: View {
   @ObservedObject var store: Workspace
   var body: some View {
@@ -1952,7 +2239,7 @@ struct TabStrip: View {
                   store.focus(tab)
                 } label: {
                   Label(
-                    "\(tab.remote?.label ?? tab.machine) · \(tab.index)",
+                    "\(tab.tool?.name ?? tab.remote?.label ?? tab.machine) · \(tab.index)",
                     systemImage: tab.remote == nil ? "apple.terminal.fill" : "server.rack"
                   ).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 }
@@ -1987,10 +2274,11 @@ struct Root: View {
   var motion: Animation? { reduced ? nil : .smooth(duration: 0.26) }
   var change: AnyTransition { reduced ? .identity : .opacity.combined(with: .offset(y: 7)) }
   @ObservedObject var store: Workspace
-  @ViewState private var pageTransitioning = false
-  @ViewState private var transitionTask: Task<Void, Never>?
+  @ViewState private var transitionBlur: CGFloat = 0
+  @ViewState private var transitionOpacity: Double = 1
+  @ViewState private var transitionOffset: CGFloat = 0
   private var pageKey: String {
-    "\(store.selected ?? "page-\(String(describing: store.page))")|\(store.current?.uuidString ?? "overview")|\(store.viewMode[store.selected ?? ""] ?? true)"
+    "\(store.selected ?? "page-\(String(describing: store.page))")|\(store.current?.uuidString ?? "overview")|\(store.viewMode[store.selected ?? ""] ?? true)|\(store.editing?.id ?? "")|\(store.cloning?.id ?? "")|\(store.sshPreview?.id ?? "")|\(store.busy != nil && !store.minimized)"
   }
   var body: some View {
     ZStack {
@@ -2011,7 +2299,21 @@ struct Root: View {
             }
             ZStack {
               Group {
-                if let tab = store.active, let destination = tab.remote {
+                if let job = store.busy, !store.minimized {
+                  ActivityPanel(
+                    embedded: true, job: job, minimize: { store.minimized = true },
+                    onCancel: { store.cancelActivity() }
+                  )
+                  .id(job.id)
+                } else if let vm = store.editing {
+                  EditMachinePanel(embedded: true, store: store, vm: vm).id("edit-\(vm.id)")
+                } else if let vm = store.cloning {
+                  CloneMachinePanel(embedded: true, store: store, vm: vm).id("clone-\(vm.id)")
+                } else if let vm = store.sshPreview {
+                  SSHConfigPreviewPanel(embedded: true, store: store, vm: vm).id("ssh-\(vm.id)")
+                } else if let tab = store.active, let tool = tab.tool {
+                  ToolShell(tool: tool, tab: tab, store: store).id(tab.id)
+                } else if let tab = store.active, let destination = tab.remote {
                   RemoteShell(destination: destination, tab: tab, store: store).id(tab.id)
                 } else if let vm = store.focused {
                   MachineView(store: store, vm: vm).id(vm.id).transition(change)
@@ -2027,40 +2329,33 @@ struct Root: View {
                   case .cyberSecLabs(let preset):
                     LabWorkspacePage(store: store, mode: .cybersec, initialPreset: preset)
                       .transition(change)
+                  case .settings:
+                    Preferences(embedded: true).transition(change)
+                  case .benchmark:
+                    BenchmarkPanel(embedded: true).transition(change)
                   }
                 }
               }
-              if (pageTransitioning || (store.refreshing && store.machines.isEmpty))
-                && store.busy == nil
-              {
-                PageTransitionOverlay()
-                  .transition(.opacity)
-              }
+              .blur(radius: transitionBlur)
+              .opacity(transitionOpacity)
+              .offset(y: transitionOffset)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.disabled(store.busy != nil && !store.minimized)
+        }
           .animation(motion, value: store.selected)
           .animation(motion, value: store.tabs.count)
           .onChange(of: pageKey) { _, _ in
             guard !reduced, !store.showTour, store.busy == nil else { return }
-            transitionTask?.cancel()
-            withAnimation(.easeOut(duration: 0.08)) {
-              pageTransitioning = true
-            }
-            transitionTask = Task { @MainActor in
-              try? await Task.sleep(nanoseconds: 220_000_000)
-              guard !Task.isCancelled else { return }
-              withAnimation(.easeOut(duration: 0.16)) {
-                pageTransitioning = false
-              }
+            transitionBlur = 5.5
+            transitionOpacity = 0.84
+            transitionOffset = 4
+            withAnimation(.easeOut(duration: 0.22)) {
+              transitionBlur = 0
+              transitionOpacity = 1
+              transitionOffset = 0
             }
           }
-      }
-      if let job = store.busy, !store.minimized {
-        Color.black.opacity(0.76).ignoresSafeArea()
-        ActivityPanel(job: job, minimize: { store.minimized = true }, onCancel: { store.cancelActivity() })
-          .id(job.id).transition(change)
       }
     }.frame(minWidth: 920, minHeight: 660).preferredColorScheme(.dark).tint(Color.neon).buttonStyle(
       .plain
@@ -2076,11 +2371,6 @@ struct Root: View {
       }
     }
     .sheet(item: $store.dialog) { request in ConfirmPanel(store: store, request: request) }
-    .sheet(item: $store.editing) { vm in EditMachinePanel(store: store, vm: vm) }
-    .sheet(item: $store.cloning) { vm in CloneMachinePanel(store: store, vm: vm) }
-    .sheet(item: $store.sshPreview) { vm in SSHConfigPreviewPanel(store: store, vm: vm) }
-    .sheet(isPresented: $store.benchmark) { BenchmarkPanel() }
-    .sheet(isPresented: $store.settings) { Preferences() }
     .alert(
       "MAC-SL",
       isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })
@@ -2111,8 +2401,8 @@ struct Root: View {
       .windowStyle(.hiddenTitleBar).defaultSize(width: 1060, height: 746)
       .commands {
         CommandGroup(replacing: .appSettings) {
-          Button("Settings…") { store.settings = true }.keyboardShortcut(",").disabled(
-            store.dialog != nil || store.busy != nil || store.benchmark)
+          Button("Settings…") { store.openPage(.settings) }.keyboardShortcut(",").disabled(
+            store.dialog != nil || store.busy != nil)
         }
         CommandMenu("Tabs") {
           ForEach(1...9, id: \.self) { n in
@@ -2126,14 +2416,17 @@ struct Root: View {
         }
         CommandGroup(after: .newItem) {
           Button("New terminal tab") {
-            if let dest = store.active?.remote {
+            if let tool = store.active?.tool {
+              store.launchTool(tool)
+            } else if let dest = store.active?.remote {
               store.connect(dest)
             } else if let vm = store.focused {
               store.open(vm.id)
             }
           }
           .keyboardShortcut("t").disabled(
-            (store.active?.remote == nil && store.focused?.running != true)
+            (store.active?.tool == nil && store.active?.remote == nil
+              && store.focused?.running != true)
               || store.busy?.name == store.selected || store.showTour
               || store.benchmark || store.settings
               || store.dialog != nil)

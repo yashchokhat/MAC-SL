@@ -12,15 +12,15 @@ struct Distro: Identifiable, Hashable {
     items.sorted { $0.version.localizedStandardCompare($1.version) == .orderedDescending }
   }
   var versions: [Distro] { Self.versionsByFamily[name] ?? [self] }
-  private static let headlessFamilies: Set<String> = [
-    "Docker", "Podman", "K3s", "Kubernetes", "Gentoo",
+  private static let xfceOnlyFamilies: Set<String> = [
+    "Alpine", "Docker", "Podman", "K3s", "Kubernetes", "BuildKit", "Apptainer",
+    "faasd", "Linuxbrew", "Gentoo",
   ]
-  /// Whether this OS family supports automated desktop (GUI) installation in `msl desktop-setup`.
-  var supportsGUI: Bool { !Self.headlessFamilies.contains(name) }
+  /// All Linux distributions in MAC-SL expose GUI + CLI support.
+  var supportsGUI: Bool { true }
   /// Desktop environments supported by this OS family's package manager.
   var supportedDesktops: [DesktopEnvironment] {
-    guard supportsGUI else { return [] }
-    if name == "Alpine" { return [.xfce] }
+    if Self.xfceOnlyFamilies.contains(name) { return [.xfce] }
     return DesktopEnvironment.allCases
   }
   let id: String, name: String, version: String, mark: String
@@ -80,6 +80,12 @@ struct Distro: Identifiable, Hashable {
     Distro("alpine-3.22", "Alpine", "3.22 · Minimal", "mountain.2.fill"),
     Distro("alpine-3.21", "Alpine", "3.21 · Minimal", "mountain.2.fill"),
     Distro("experimental/almalinux-kitten-10", "AlmaLinux", "Kitten 10 · Preview", "seal.fill"),
+    Distro("buildkit", "BuildKit", "Container Builder", "hammer.fill"),
+    Distro("apptainer", "Apptainer", "Rootless HPC", "atom"),
+    Distro("apptainer-rootful", "Apptainer", "Rootful HPC", "atom"),
+    Distro("faasd", "faasd", "Serverless Linux", "bolt.fill"),
+    Distro("homebrew-linux", "Linuxbrew", "Homebrew on Linux", "mug.fill"),
+    Distro("experimental/u7s", "Kubernetes", "Usernetes · Rootless", "point.3.connected.trianglepath.dotted"),
   ]
 }
 enum GuestShell: String, CaseIterable, Hashable {
@@ -159,6 +165,7 @@ struct Machine: Identifiable {
   let rosetta: Bool, nested: Bool, mount: MountMode
   let shell: GuestShell, sshPort: Int, dns: String
   let gui: Bool, guiPort: Int, desktopEnv: DesktopEnvironment
+  let privateNetwork: Bool
   var diagnostic: String?
   var running: Bool { state == .ready }
   init?(_ row: Substring) {
@@ -176,12 +183,13 @@ struct Machine: Identifiable {
     let guiFlag = fields.count > 12 ? fields[12] == "1" : false
     let gPort = fields.count > 13 ? (Int(fields[13]) ?? 0) : 0
     let de = fields.count > 14 ? (DesktopEnvironment(rawValue: fields[14]) ?? .xfce) : .xfce
+    let priv = fields.count > 15 ? fields[15] == "private" : false
     (
       id, status, state, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns, gui,
-      guiPort, desktopEnv, diagnostic
+      guiPort, desktopEnv, privateNetwork, diagnostic
     ) = (
       fields[0], parsedState.rawValue, parsedState, d, c, r, s, ros, nest, mnt, sh, port, dnsVal,
-      guiFlag, gPort, de, nil
+      guiFlag, gPort, de, priv, nil
     )
   }
 }
@@ -257,6 +265,8 @@ enum WorkspacePage: Hashable {
   case ssh
   case devopsLabs(String?)
   case cyberSecLabs(String?)
+  case settings
+  case benchmark
 }
 
 @MainActor final class Workspace: ObservableObject {
@@ -279,6 +289,16 @@ enum WorkspacePage: Hashable {
   @Published var benchmark = false
   @Published var notice: String?
   @Published var refreshing = false
+  @Published var labToolsSettingUp = false
+  @Published var labToolsStatus: String?
+  @Published var labToolsError: String?
+  private var desktopTunnels = [String: DesktopTunnel]()
+  func desktopTunnel(for vmID: String) -> DesktopTunnel {
+    if let existing = desktopTunnels[vmID] { return existing }
+    let created = DesktopTunnel()
+    desktopTunnels[vmID] = created
+    return created
+  }
   private var noticeTask: Task<Void, Never>?
   private var activeJobTask: Task<Void, Never>?
   func cancelActivity() {
@@ -334,15 +354,17 @@ enum WorkspacePage: Hashable {
         defaultMachine = nil
       }
       let live = Set(machines.filter(\.running).map(\.id))
-      for tab in tabs.filter({ $0.remote == nil && !live.contains($0.machine) }) { close(tab) }
-      if loaded, active?.remote == nil, let selected,
+      for tab in tabs.filter({ $0.remote == nil && $0.tool == nil && !live.contains($0.machine) }) {
+        close(tab)
+      }
+      if loaded, active?.remote == nil, active?.tool == nil, let selected,
         !machines.contains(where: { $0.id == selected })
       {
         select(machines.first?.id)
       }
       if !loaded {
         loaded = true
-        guard active?.remote == nil else { return }
+        guard active?.remote == nil, active?.tool == nil else { return }
         select(
           UserDefaults.standard.string(forKey: "lastMachine").flatMap { key in
             machines.first { $0.id == key }?.id
@@ -361,12 +383,105 @@ enum WorkspacePage: Hashable {
       }
     }
   }
+  var toolEnvMachine: Machine? {
+    machines.first { $0.running && $0.id == "macsl-tools" }
+      ?? machines.first { $0.running && $0.distro.id.hasPrefix("docker") }
+      ?? machines.first { $0.id == "macsl-tools" }
+  }
+  var labToolsReady: Bool { toolEnvMachine?.running == true }
+  var labToolsInstalled: Bool {
+    if toolEnvMachine != nil { return true }
+    let yaml = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent(".mac-sl/vms/macsl-tools/lima.yaml").path
+    return FileManager.default.fileExists(atPath: yaml)
+  }
+  func enableLabTools() {
+    guard !labToolsSettingUp else { return }
+    labToolsSettingUp = true
+    labToolsError = nil
+    labToolsStatus = "Checking isolated tool environment…"
+    Task {
+      defer {
+        labToolsSettingUp = false
+        labToolsStatus = nil
+      }
+      do {
+        let target = toolEnvMachine?.id ?? "macsl-tools"
+        if !labToolsInstalled && target == "macsl-tools" {
+          labToolsStatus = "Creating isolated tool environment…"
+          _ = try await Engine.run(["create", "macsl-tools", "docker", "2", "2", "24"])
+          labToolsStatus = "Downloading base runtime image…"
+          _ = try? await Engine.run(["prefetch", "macsl-tools"])
+        }
+        if !labToolsReady {
+          labToolsStatus = "Starting isolated tool environment…"
+          _ = try await Engine.run(["start", target])
+        }
+        labToolsStatus = "Verifying isolated runtime…"
+        var ready = false
+        for _ in 0..<15 {
+          if (try? await Engine.run(["run", target, "--", "sh", "-lc", "docker info >/dev/null 2>&1"]))
+            != nil
+          {
+            ready = true
+            break
+          }
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        await refresh()
+        if ready || labToolsReady {
+          notify("Lab tools environment is ready")
+        } else {
+          labToolsError = "Isolated runtime did not become ready in time. Please retry."
+        }
+      } catch {
+        labToolsError = error.localizedDescription
+        await refresh()
+      }
+    }
+  }
+  func launchTool(_ tool: LabTool) {
+    counter += 1
+    let key = "tool:\(tool.id)"
+    let targetVM = toolEnvMachine?.id ?? "macsl-tools"
+    let tab = Session(
+      machine: key,
+      index: counter,
+      tool: tool,
+      customCommand: tool.interactiveScript(mslPath: Engine.url.path, vmName: targetVM))
+    tabs.append(tab)
+    selected = key
+    current = tab.id
+    tab.connect()
+    Task {
+      try? await Task.sleep(nanoseconds: 4_000_000_000)
+      await refresh()
+    }
+  }
+  func runInTerminal(_ vmID: String, command: String) {
+    viewMode[vmID] = false
+    open(vmID)
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 450_000_000)
+      if let tab = tabs.first(where: { $0.id == current && $0.machine == vmID }) {
+        tab.send(command + "\n")
+      }
+    }
+  }
   func openPage(_ target: WorkspacePage) {
+    if busy != nil && !minimized { minimized = true }
     selected = nil
     current = nil
+    editing = nil
+    cloning = nil
+    sshPreview = nil
     page = target
   }
   func select(_ name: String?) {
+    if busy != nil && !minimized { minimized = true }
+    editing = nil
+    cloning = nil
+    sshPreview = nil
     if selected != name {
       selected = name
       if let name {

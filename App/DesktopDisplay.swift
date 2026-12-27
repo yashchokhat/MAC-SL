@@ -144,6 +144,8 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
 
   private var process: Process?
   private var stdinPipe: Pipe?
+  private var stoppingProcess: Process?
+  private var generation = 0
   private var sessionPassword: String = ""
   private var currentVM: String?
 
@@ -157,32 +159,57 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
     if currentVM == vmID, localPort != nil, process?.isRunning == true {
       return
     }
+    if currentVM == vmID, connecting, process?.isRunning == true {
+      return
+    }
     stop()
+    generation += 1
+    let gen = generation
     currentVM = vmID
     connecting = true
     errorMessage = nil
 
-    let task = Process()
-    let outPipe = Pipe()
-    let errPipe = Pipe()
-    let inPipe = Pipe()
-    task.executableURL = Engine.url
-    task.arguments = ["desktop-session", vmID]
-    task.standardOutput = outPipe
-    task.standardError = errPipe
-    task.standardInput = inPipe
-    process = task
-    stdinPipe = inPipe
-
-    do {
-      try task.run()
-    } catch {
-      connecting = false
-      errorMessage = "Could not start private desktop tunnel."
-      return
-    }
+    let prior = stoppingProcess
+    stoppingProcess = nil
 
     Task.detached(priority: .userInitiated) { [weak self] in
+      // Ensure any previous desktop-session finishes rotating away its credential first.
+      if let prior, prior.isRunning {
+        let deadline = Date().addingTimeInterval(2.5)
+        while prior.isRunning && Date() < deadline {
+          try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if prior.isRunning { prior.terminate() }
+      }
+      guard let self else { return }
+      let stillCurrent = await MainActor.run { self.generation == gen }
+      guard stillCurrent else { return }
+
+      let task = Process()
+      let outPipe = Pipe()
+      let errPipe = Pipe()
+      let inPipe = Pipe()
+      task.executableURL = Engine.url
+      task.arguments = ["desktop-session", vmID]
+      task.standardOutput = outPipe
+      task.standardError = errPipe
+      task.standardInput = inPipe
+
+      let started = await MainActor.run { () -> Bool in
+        guard self.generation == gen else { return false }
+        self.process = task
+        self.stdinPipe = inPipe
+        do {
+          try task.run()
+          return true
+        } catch {
+          self.connecting = false
+          self.errorMessage = "Could not start private desktop tunnel."
+          return false
+        }
+      }
+      guard started else { return }
+
       var buf = Data()
       while true {
         let chunk = outPipe.fileHandleForReading.availableData
@@ -196,7 +223,7 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
             if parts.count == 3, let port = Int(parts[1]) {
               let pw = String(parts[2])
               await MainActor.run { [weak self] in
-                guard let self, self.process === task else { return }
+                guard let self, self.generation == gen, self.process === task else { return }
                 self.sessionPassword = pw
                 self.localPort = port
                 self.connecting = false
@@ -212,7 +239,7 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
       let errText = String(decoding: errData, as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
       await MainActor.run { [weak self] in
-        guard let self, self.process === task else { return }
+        guard let self, self.generation == gen, self.process === task else { return }
         self.connecting = false
         self.localPort = nil
         self.sessionPassword = ""
@@ -224,6 +251,7 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
   }
 
   func stop() {
+    generation += 1
     sessionPassword = ""
     localPort = nil
     connecting = false
@@ -234,6 +262,7 @@ enum GuestKeyCombo: String, CaseIterable, Identifiable {
     }
     if let task = process {
       process = nil
+      stoppingProcess = task
       DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.5) {
         if task.isRunning { task.terminate() }
       }
@@ -363,9 +392,11 @@ struct LinuxDisplayPane: View {
   var onReattach: (() -> Void)? = nil
 
   @Environment(\.openWindow) private var openWindow
-  @StateObject private var tunnel = DesktopTunnel()
+  @ObservedObject private var tunnel: DesktopTunnel
   @ViewState private var installing = false
   @ViewState private var statusMessage: String?
+  @ViewState private var installLogs = [String]()
+  @ViewState private var installBegan: Date?
   @ViewState private var reloadToken = 0
   @ViewState private var snapshotToken = 0
   @ViewState private var keySeq = 0
@@ -374,6 +405,17 @@ struct LinuxDisplayPane: View {
   @ViewState private var isWindowFullScreen = false
   @ViewState private var hudVisible = true
   @ViewState private var toast: String?
+
+  init(
+    vm: Machine, store: Workspace, isDetachedWindow: Bool = false,
+    onReattach: (() -> Void)? = nil
+  ) {
+    self.vm = vm
+    self.store = store
+    self.isDetachedWindow = isDetachedWindow
+    self.onReattach = onReattach
+    _tunnel = ObservedObject(wrappedValue: store.desktopTunnel(for: vm.id))
+  }
 
   var ready: Bool { tunnel.localPort != nil }
   var displayURL: URL? {
@@ -416,6 +458,8 @@ struct LinuxDisplayPane: View {
   func installDesktop(repair: Bool = false) {
     guard !installing else { return }
     installing = true
+    installLogs = []
+    installBegan = Date()
     tunnel.stop()
     statusMessage = repair
       ? "Securing & repairing private desktop inside “\(vm.id)”…"
@@ -426,16 +470,30 @@ struct LinuxDisplayPane: View {
           ? ["desktop-repair", vm.id]
           : ["desktop-setup", vm.id, vm.desktopEnv.rawValue]
         _ = try await Engine.run(args) { line in
-          statusMessage = String(line.suffix(120))
+          let clean = line.trimmingCharacters(in: .newlines)
+          guard !clean.isEmpty else { return }
+          installLogs.append(clean)
+          if installLogs.count > 200 { installLogs.removeFirst(installLogs.count - 200) }
+          statusMessage = String(clean.suffix(140))
         }
         statusMessage = nil
+        installBegan = nil
         tunnel.start(vmID: vm.id)
         reloadToken += 1
       } catch {
+        installLogs.append("Error: \(error.localizedDescription)")
         statusMessage = error.localizedDescription
+        installBegan = nil
       }
       installing = false
     }
+  }
+
+  func runSetupInTerminal() {
+    let cmd =
+      "if command -v apt-get >/dev/null 2>&1; then sudo dpkg --configure -a; sudo apt-get -o DPkg::Lock::Timeout=300 update && sudo apt-get -o DPkg::Lock::Timeout=300 install -y xfce4 xfce4-terminal dbus-x11 x11-xserver-utils tigervnc-standalone-server novnc python3-websockify; elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y @xfce-desktop-environment tigervnc-server novnc python3-websockify xorg-x11-server-utils; elif command -v apk >/dev/null 2>&1; then sudo apk add xfce4 xfce4-terminal dbus-x11 tigervnc novnc py3-websockify xset; elif command -v pacman >/dev/null 2>&1; then sudo pacman -Sy --noconfirm xfce4 xfce4-terminal tigervnc novnc python-websockify xorg-xset; else echo 'Install xfce4, tigervnc, and novnc using your distro package manager.'; fi"
+    if store.desktopFullScreen { toggleFullScreen() }
+    store.runInTerminal(vm.id, command: cmd)
   }
 
   func toggleFullScreen() {
@@ -653,33 +711,78 @@ struct LinuxDisplayPane: View {
         .clipShape(
           RoundedRectangle(cornerRadius: (store.desktopFullScreen || isDetachedWindow) ? 0 : 14))
       } else {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
           ZStack {
             Circle()
               .fill(Color.neon.opacity(0.12))
-              .frame(width: 72, height: 72)
-            Image(systemName: isBusyHere ? "lock.shield.fill" : "macwindow")
-              .font(.system(size: 30, weight: .semibold))
-              .foregroundStyle(Color.neon)
+              .frame(width: 68, height: 68)
+            if isBusyHere {
+              LoadingSpinner()
+            } else {
+              Image(systemName: "macwindow")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(Color.neon)
+            }
           }
           VStack(spacing: 6) {
-            Text(isBusyHere ? "Opening Private Desktop…" : "Private Linux GUI Display")
-              .font(.title2.bold())
+            Text(
+              installing
+                ? "Setting up \(vm.desktopEnv.label) Desktop…"
+                : (isBusyHere ? "Connecting Private Desktop…" : "Linux GUI Display")
+            )
+            .font(.title2.bold())
             Text(
               statusMessage
                 ?? tunnel.errorMessage
                 ?? (store.busy?.name == vm.id
                   ? (store.busy?.lines.last ?? store.busy?.label) : nil)
-                ?? "Connects over an authenticated SSH tunnel with ephemeral credentials — never exposed on the LAN."
+                ?? "Private SSH-tunneled desktop — click Install & Start to configure automatically."
             )
             .font(.system(size: 13))
             .foregroundStyle(Color.muted)
             .multilineTextAlignment(.center)
-            .frame(maxWidth: 460)
+            .frame(maxWidth: 500)
           }
-          if isBusyHere {
-            LoadingSpinner()
-          } else {
+
+          if installing {
+            HStack(spacing: 14) {
+              if let began = installBegan {
+                Label {
+                  Text(began, style: .timer).monospacedDigit()
+                } icon: {
+                  Image(systemName: "clock")
+                }
+                .foregroundStyle(Color.neon)
+              }
+              Label("Est. ~1–3 min (first install)", systemImage: "hourglass")
+                .foregroundStyle(Color.muted)
+            }
+            .font(.system(size: 11.5, design: .monospaced))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .glass(999, 0.045)
+
+            ScrollViewReader { proxy in
+              ScrollView {
+                Text(
+                  installLogs.isEmpty
+                    ? "Waiting for guest output…"
+                    : installLogs.joined(separator: "\n")
+                )
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.8))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                Color.clear.frame(height: 1).id("gui-log-end")
+              }
+              .frame(maxWidth: 620)
+              .frame(height: 180)
+              .glass(12, 0.04)
+              .onChange(of: installLogs.count) { _, _ in
+                proxy.scrollTo("gui-log-end")
+              }
+            }
+          } else if !isBusyHere {
             HStack(spacing: 10) {
               Button {
                 installDesktop(repair: false)
@@ -688,12 +791,15 @@ struct LinuxDisplayPane: View {
               }
               .buttonStyle(MainButton())
 
-              Button {
-                installDesktop(repair: true)
-              } label: {
-                Label("Repair", systemImage: "wrench.and.screwdriver")
+              if !isDetachedWindow {
+                Button {
+                  runSetupInTerminal()
+                } label: {
+                  Label("Run in Terminal", systemImage: "apple.terminal.fill")
+                }
+                .buttonStyle(QuietButton())
+                .help("Run interactive setup in terminal if permissions or prompts are needed")
               }
-              .buttonStyle(QuietButton())
 
               Button {
                 reconnect()
@@ -702,15 +808,25 @@ struct LinuxDisplayPane: View {
               }
               .buttonStyle(QuietButton())
 
-              if !isDetachedWindow {
-                Button {
-                  if store.desktopFullScreen { toggleFullScreen() }
-                  store.viewMode[vm.id] = false
-                } label: {
-                  Label("Terminal", systemImage: "apple.terminal.fill")
-                }
-                .buttonStyle(QuietButton())
+              Button {
+                installDesktop(repair: true)
+              } label: {
+                Label("Repair", systemImage: "wrench.and.screwdriver")
               }
+              .buttonStyle(QuietButton())
+            }
+            if !installLogs.isEmpty {
+              ScrollView {
+                Text(installLogs.suffix(40).joined(separator: "\n"))
+                  .font(.system(size: 10.5, design: .monospaced))
+                  .foregroundStyle(Color.muted)
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(10)
+              }
+              .frame(maxWidth: 620)
+              .frame(height: 110)
+              .glass(10, 0.035)
             }
           }
         }
@@ -827,12 +943,14 @@ struct LinuxDisplayPane: View {
       }
     }
     .onDisappear {
-      tunnel.stop()
+      if isDetachedWindow || !store.detachedVMs.contains(vm.id) {
+        if !store.desktopFullScreen {
+          tunnel.stop()
+        }
+      }
     }
     .onChange(of: isDetachedElsewhere) { _, detached in
-      if detached {
-        tunnel.stop()
-      } else if !installing && store.busy?.name != vm.id {
+      if !detached && !installing && store.busy?.name != vm.id {
         tunnel.start(vmID: vm.id)
       }
     }

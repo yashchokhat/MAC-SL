@@ -39,9 +39,13 @@ SCRIPT
 chmod +x "$dir/limactl"
 HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24
 HOME="$temp" "$dir/msl" create gui-demo ubuntu-24.04 4 4 48 0 0 none default 0 auto 1
-grep -Eq $'\t1\t60[0-9]{2}(\txfce|\tgnome|\tkde)?$|\t1\t61[0-7][0-9](\txfce|\tgnome|\tkde)?$' "$temp/.mac-sl/gui-demo.spec"
-HOME="$temp" "$dir/msl" list | grep -Eq $'^gui-demo\t(Ready|Running)\t.*\t1\t6[01][0-9]{2}(\txfce|\tgnome|\tkde)?$'
+grep -Eq $'\t1\t60[0-9]{2}(\txfce|\tgnome|\tkde)?(\tinternet|\tprivate)?$|\t1\t61[0-7][0-9](\txfce|\tgnome|\tkde)?(\tinternet|\tprivate)?$' "$temp/.mac-sl/gui-demo.spec"
+HOME="$temp" "$dir/msl" list | grep -Eq $'^gui-demo\t(Ready|Running)\t.*\t1\t6[01][0-9]{2}(\txfce|\tgnome|\tkde)?(\tinternet|\tprivate)?$'
 rm -rf "$temp/.mac-sl/gui-demo.spec" "$temp/.mac-sl/vms/gui-demo"
+HOME="$temp" "$dir/msl" create priv-demo ubuntu-24.04 2 2 24 0 0 none default 0 auto 0 xfce private
+grep -q $'\tprivate$' "$temp/.mac-sl/priv-demo.spec"
+grep -q "ip route del default" "$temp/.mac-sl/vms/priv-demo/lima.yaml"
+rm -rf "$temp/.mac-sl/priv-demo.spec" "$temp/.mac-sl/vms/priv-demo"
 if HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24; then exit 1; fi
 expect_failure() { if HOME="$temp" "$dir/msl" "$@"; then echo "Unexpected success" >&2; exit 1; fi; }
 expect_failure delete demo --confirm demo
@@ -85,7 +89,7 @@ HOME="$temp" "$dir/msl" daemon &
 dpid=$!
 for _ in $(seq 1 30); do [[ -S "$temp/.mac-sl/msl.sock" ]] && break; sleep 0.05; done
 test "$(HOME="$temp" "$dir/msl" query ping)" = "PONG"
-test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "49"
+test "$(HOME="$temp" "$dir/msl" query catalog | wc -l | tr -d ' ')" = "55"
 test "$(HOME="$temp" "$dir/msl" query shutdown)" = "BYE"
 wait "$dpid"
 swiftc -module-cache-path .build/cache -swift-version 5 App/{Model,Design,Localization,Terminal,Activity,Panels,LabTools,Benchmark,Tour,Scenes,SSH,DesktopDisplay}.swift Tests/Smoke.swift -o "$temp/test"

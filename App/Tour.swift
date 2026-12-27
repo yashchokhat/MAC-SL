@@ -98,6 +98,7 @@ struct Tour: View {
   @Environment(\.accessibilityReduceMotion) private var reduce
   @ViewState private var loading = true
   @ViewState private var page = 0
+  @ViewState private var showBench = false
   static let pages = [
     (
       "Overview", "Linux on your Mac",
@@ -294,7 +295,7 @@ struct Tour: View {
         .fixedSize(horizontal: true, vertical: true)
         HStack(spacing: 12 * s) {
           Button {
-            store.benchmark = true
+            showBench = true
           } label: {
             Label("Benchmark this Mac", systemImage: "speedometer")
               .padding(.horizontal, 15 * s).frame(height: 38 * s).glass(11 * s, 0.07)
@@ -506,6 +507,7 @@ struct Tour: View {
             Button("") { go(page + 1) }.keyboardShortcut(.rightArrow, modifiers: []).opacity(0)
               .accessibilityHidden(true))
           .onAppear { SlideArtwork.preloadAll() }
+          .sheet(isPresented: $showBench) { BenchmarkPanel() }
           .transition(
             reduce ? .opacity : .opacity.combined(with: .offset(y: 16)))
         }

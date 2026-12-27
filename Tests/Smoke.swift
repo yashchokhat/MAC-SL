@@ -2,16 +2,17 @@ import Foundation
 
 @main struct Smoke {
   @MainActor static func main() async throws {
-    precondition(Distro.families.count == 15 && Set(Distro.families.map(\.name)).count == 15)
+    precondition(Distro.families.count == 19 && Set(Distro.families.map(\.name)).count == 19)
     precondition(Set(Distro.families.flatMap(\.versions)) == Set(Distro.all))
     let byId = Dictionary(uniqueKeysWithValues: Distro.all.map { ($0.id, $0) })
     precondition(byId["ubuntu-24.04"]?.supportsGUI == true && byId["ubuntu-24.04"]?.supportedDesktops.count == 3)
     precondition(byId["alpine-3.25"]?.supportsGUI == true && byId["alpine-3.25"]?.supportedDesktops == [.xfce])
-    for headless in ["docker", "k3s", "podman", "k8s", "experimental/gentoo"] {
-      precondition(byId[headless]?.supportsGUI == false && byId[headless]?.supportedDesktops.isEmpty == true, headless)
+    precondition(Distro.all.allSatisfy(\.supportsGUI))
+    for xfceOnly in ["docker", "k3s", "podman", "k8s", "experimental/gentoo", "buildkit", "apptainer", "faasd", "homebrew-linux"] {
+      precondition(byId[xfceOnly]?.supportedDesktops == [.xfce], xfceOnly)
     }
     precondition(AppLanguage.allCases.count == 12)
-    precondition(LabTool.cybersec.count >= 50 && LabTool.devops.count >= 40)
+    precondition(LabTool.cybersec.count >= 120 && LabTool.devops.count >= 55)
     precondition(Set(LabTool.cybersec.map(\.id)).count == LabTool.cybersec.count)
     precondition(Set(LabTool.devops.map(\.id)).count == LabTool.devops.count)
     let origLang = L10n.shared.language
@@ -39,7 +40,7 @@ import Foundation
       precondition(data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
     }
     let options = try await Engine.run(["catalog"]).split(separator: "\n").map(String.init)
-    precondition(options == Distro.all.map(\.id) && Set(options).count == 49)
+    precondition(options == Distro.all.map(\.id) && Set(options).count == 55)
     let remote = SSHDestination("demo@192.0.2.1", port: "2222")!
     precondition(remote.arguments == ["ssh", "192.0.2.1", "demo", "2222"])
     precondition(SSHDestination("server.local", user: "alice")?.label == "alice@server.local")

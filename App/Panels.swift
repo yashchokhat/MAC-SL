@@ -49,6 +49,7 @@ struct ConfirmPanel: View {
 }
 
 struct EditMachinePanel: View {
+  var embedded: Bool = false
   @ObservedObject var store: Workspace
   let vm: Machine
   @ViewState private var cpu: Int
@@ -59,7 +60,8 @@ struct EditMachinePanel: View {
   private let maxCPU = min(32, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
   private let maxRAM = min(
     64, max(2, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) * 3 / 4))
-  init(store: Workspace, vm: Machine) {
+  init(embedded: Bool = false, store: Workspace, vm: Machine) {
+    self.embedded = embedded
     self.store = store
     self.vm = vm
     _cpu = ViewState(initialValue: vm.cpu)
@@ -78,11 +80,20 @@ struct EditMachinePanel: View {
     disk = max(vm.disk, p.sizes.2)
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    let content = VStack(alignment: .leading, spacing: 18) {
+      if embedded {
+        Button {
+          store.editing = nil
+        } label: {
+          Label("Back to \(vm.id)", systemImage: "chevron.left")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Color.muted)
+        }
+      }
       HStack {
         VStack(alignment: .leading, spacing: 5) {
           Cap("Machine settings")
-          Text(vm.id).font(.title2.bold())
+          Text(vm.id).font(embedded ? .system(size: 28, weight: .bold) : .title2.bold())
         }
         Spacer()
         DistroIcon(d: vm.distro)
@@ -174,12 +185,27 @@ struct EditMachinePanel: View {
           Label(vm.running ? "Stop & Save" : "Save changes", systemImage: "checkmark")
         }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction).disabled(!changed)
       }
-    }.padding(26).frame(width: 540).background(.black).preferredColorScheme(.dark).tint(Color.neon)
-      .buttonStyle(.plain)
+    }
+    Group {
+      if embedded {
+        ScrollView {
+          content
+            .padding(.horizontal, 36)
+            .padding(.vertical, 26)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+      } else {
+        content
+          .padding(26).frame(width: 540).background(.black)
+      }
+    }
+    .preferredColorScheme(.dark).tint(Color.neon).buttonStyle(.plain)
   }
 }
 
 struct CloneMachinePanel: View {
+  var embedded: Bool = false
   @ObservedObject var store: Workspace
   let vm: Machine
   @ViewState private var name = ""
@@ -189,11 +215,21 @@ struct CloneMachinePanel: View {
       && !store.machines.contains { $0.id == name }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    let content = VStack(alignment: .leading, spacing: 18) {
+      if embedded {
+        Button {
+          store.cloning = nil
+        } label: {
+          Label("Back to \(vm.id)", systemImage: "chevron.left")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Color.muted)
+        }
+      }
       HStack {
         VStack(alignment: .leading, spacing: 6) {
           Cap("Clone machine")
-          Text("Duplicate “\(vm.id)”").font(.title2.bold())
+          Text("Duplicate “\(vm.id)”").font(
+            embedded ? .system(size: 28, weight: .bold) : .title2.bold())
         }
         Spacer()
         Image(systemName: "doc.on.doc").font(.system(size: 24, weight: .medium)).foregroundStyle(
@@ -227,7 +263,22 @@ struct CloneMachinePanel: View {
           Label("Clone", systemImage: "doc.on.doc")
         }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction).disabled(!valid)
       }
-    }.padding(26).frame(width: 440).background(.black).preferredColorScheme(.dark).tint(Color.neon)
+    }
+    Group {
+      if embedded {
+        ScrollView {
+          content
+            .padding(.horizontal, 36)
+            .padding(.vertical, 26)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+        }
+      } else {
+        content
+          .padding(26).frame(width: 440).background(.black)
+      }
+    }
+    .preferredColorScheme(.dark).tint(Color.neon)
       .onAppear {
         let base = String(vm.id.prefix(19))
         var candidate = "\(base)-copy"
@@ -243,6 +294,7 @@ struct CloneMachinePanel: View {
 }
 
 struct ActivityPanel: View {
+  var embedded: Bool = false
   @Environment(\.accessibilityReduceMotion) var reduced
   let job: Activity
   var minimize: () -> Void
@@ -265,7 +317,13 @@ struct ActivityPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       HStack(spacing: 12) {
-        LoadingSpinner()
+        if job.download == nil {
+          LoadingSpinner()
+        } else {
+          Image(systemName: "arrow.down.circle.fill")
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(Color.neon)
+        }
         VStack(alignment: .leading, spacing: 4) {
           Cap(job.title)
           Text(job.name).font(.system(size: 22, weight: .bold))
@@ -303,10 +361,12 @@ struct ActivityPanel: View {
           }
         }
 
-        ProgressView(value: job.download?.fraction)
-          .progressViewStyle(.linear)
-          .tint(Color.neon)
-          .animation(reduced ? nil : .smooth(duration: 0.45), value: job.download?.fraction)
+        if job.download != nil {
+          ProgressView(value: job.download?.fraction)
+            .progressViewStyle(.linear)
+            .tint(Color.neon)
+            .animation(reduced ? nil : .smooth(duration: 0.45), value: job.download?.fraction)
+        }
 
         if let sample = job.download {
           HStack(spacing: 8) {
@@ -360,8 +420,10 @@ struct ActivityPanel: View {
                 .foregroundStyle(Color.neon)
                 .frame(width: 18)
             } else if i == job.step {
-              LoadingSpinner()
-                .scaleEffect(0.68)
+              Circle()
+                .fill(Color.neon)
+                .frame(width: 8, height: 8)
+                .shadow(color: Color.neon.opacity(0.75), radius: 4)
                 .frame(width: 18, height: 18)
             } else {
               Image(systemName: "circle")
@@ -426,16 +488,16 @@ struct ActivityPanel: View {
           .help("Cancel the active download or setup step immediately")
           .accessibilityLabel("Stop and cancel active task")
         }
-        Button("Background", action: minimize).buttonStyle(QuietButton())
       }
     }
     .animation(reduced ? nil : .smooth(duration: 0.24), value: expanded)
     .animation(reduced ? nil : .smooth(duration: 0.28), value: job.step)
-    .padding(26)
-    .frame(width: 520)
-    .background(.black, in: RoundedRectangle(cornerRadius: 21))
+    .padding(embedded ? 30 : 26)
+    .frame(maxWidth: embedded ? 640 : 520)
     .glass(21, 0.048)
-    .shadow(color: Color.neon.opacity(0.12), radius: 36)
+    .shadow(color: Color.neon.opacity(0.10), radius: embedded ? 24 : 36)
+    .frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : nil)
+    .padding(embedded ? 28 : 0)
   }
 }
 
@@ -454,6 +516,7 @@ enum Profile: String, CaseIterable {
   }
 }
 struct Preferences: View {
+  var embedded: Bool = false
   @ObservedObject private var l10n = L10n.shared
   @AppStorage("terminalFont") private var font = 14
   @AppStorage("defaultProfile") private var preset = Profile.balanced.rawValue
@@ -485,11 +548,16 @@ struct Preferences: View {
     return ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    let content = VStack(alignment: .leading, spacing: 18) {
       HStack {
-        Text(l10n.t("settings")).font(.title2.bold())
+        VStack(alignment: .leading, spacing: 4) {
+          if embedded { Cap("Preferences") }
+          Text(l10n.t("settings")).font(embedded ? .system(size: 28, weight: .bold) : .title2.bold())
+        }
         Spacer()
-        Button(l10n.t("done")) { dismiss() }.buttonStyle(QuietButton()).keyboardShortcut(.defaultAction)
+        if !embedded {
+          Button(l10n.t("done")) { dismiss() }.buttonStyle(QuietButton()).keyboardShortcut(.defaultAction)
+        }
       }
       Cap(l10n.t("language"))
       HStack {
@@ -599,13 +667,31 @@ struct Preferences: View {
               ?? "") + "  ·  Apache-2.0 OR MIT"
         ).font(.caption).foregroundStyle(Color.muted)
       }
-    }.frame(width: 460).padding(27).background(.black).preferredColorScheme(.dark).tint(Color.neon)
-      .buttonStyle(.plain)
-      .task { await loadStorage() }
+    }
+    Group {
+      if embedded {
+        ScrollView {
+          content
+            .padding(.horizontal, 36)
+            .padding(.vertical, 28)
+            .frame(maxWidth: 780)
+            .frame(maxWidth: .infinity)
+        }
+      } else {
+        content
+          .frame(width: 460)
+          .padding(27)
+          .background(.black)
+      }
+    }
+    .preferredColorScheme(.dark).tint(Color.neon)
+    .buttonStyle(.plain)
+    .task { await loadStorage() }
   }
 }
 
 struct SSHConfigPreviewPanel: View {
+  var embedded: Bool = false
   @ObservedObject var store: Workspace
   let vm: Machine
   @ViewState private var configText = ""
@@ -614,16 +700,28 @@ struct SSHConfigPreviewPanel: View {
   @Environment(\.dismiss) var dismiss
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    let content = VStack(alignment: .leading, spacing: 18) {
+      if embedded {
+        Button {
+          store.sshPreview = nil
+        } label: {
+          Label("Back to \(vm.id)", systemImage: "chevron.left")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Color.muted)
+        }
+      }
       HStack {
         VStack(alignment: .leading, spacing: 4) {
           Cap("VS Code Remote SSH")
-          Text("macsl-\(vm.id)").font(.title2.bold())
+          Text("macsl-\(vm.id)").font(
+            embedded ? .system(size: 28, weight: .bold) : .title2.bold())
         }
         Spacer()
-        Button("Close") { dismiss() }
-          .buttonStyle(QuietButton())
-          .keyboardShortcut(.cancelAction)
+        if !embedded {
+          Button("Close") { dismiss() }
+            .buttonStyle(QuietButton())
+            .keyboardShortcut(.cancelAction)
+        }
       }
       Text(
         "Preview the managed Host block below before writing it to ~/.ssh/config. Your existing SSH aliases and private keys stay untouched."
@@ -695,9 +793,22 @@ struct SSHConfigPreviewPanel: View {
         .disabled(configText.isEmpty)
       }
     }
-    .padding(26)
-    .frame(width: 560)
-    .background(.black)
+    Group {
+      if embedded {
+        ScrollView {
+          content
+            .padding(.horizontal, 36)
+            .padding(.vertical, 26)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+      } else {
+        content
+          .padding(26)
+          .frame(width: 560)
+          .background(.black)
+      }
+    }
     .preferredColorScheme(.dark)
     .tint(Color.neon)
     .buttonStyle(.plain)
@@ -808,7 +919,6 @@ struct LabPreviewRow: Identifiable {
 private enum LabTab: String, CaseIterable {
   case presets = "Presets"
   case tools = "Tools"
-  case builder = "Builder"
 
   func title(for mode: LabMode) -> String {
     switch (self, mode) {
@@ -816,7 +926,6 @@ private enum LabTab: String, CaseIterable {
     case (.presets, .cybersec): "Security Labs"
     case (.tools, .devops): "Tools (\(LabTool.devops.count))"
     case (.tools, .cybersec): "Tools (\(LabTool.cybersec.count))"
-    case (.builder, _): "Export & Builder"
     }
   }
 }
@@ -828,6 +937,7 @@ struct LabWorkspacePage: View {
   let initialPreset: String?
 
   @ViewState private var activeTab: LabTab = .presets
+  @ViewState private var labStep = 0
   @ViewState private var presets = LabPresetInfo.fallback
   @ViewState private var selectedSource = "docker-dev"
   @ViewState private var rows = [LabPreviewRow]()
@@ -840,19 +950,26 @@ struct LabWorkspacePage: View {
   @ViewState private var message: String?
   @ViewState private var isError = false
 
-  // Export & Builder state
-  @ViewState private var exportVM = ""
-  @ViewState private var exportMsg: String?
-  @ViewState private var builderName = "my-linux-lab"
-  @ViewState private var builderTemplate = "ubuntu-24.04"
-  @ViewState private var builderCPU = 2
-  @ViewState private var builderRAM = 2
-  @ViewState private var builderDisk = 24
-  @ViewState private var builderPorts = "3000, 8080"
-  @ViewState private var builderMsg: String?
-  @ViewState private var builderErr = false
+  // Per-lab Auto vs Custom OS / Resources / Network setup
+  @ViewState private var customMode = false
+  @ViewState private var customLabName = ""
+  @ViewState private var customTemplate = "debian-13"
+  @ViewState private var customCPU = 2
+  @ViewState private var customRAM = 2
+  @ViewState private var customDisk = 24
+  @ViewState private var customPrivateNet = false
+  @ViewState private var toolsCategory = "All"
+  @ViewState private var highlightedToolID: String? = nil
 
-  private static let builderTemplates: [(id: String, label: String)] = [
+  private var effectiveCustomName: String {
+    let trimmed = customLabName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? labShortName : trimmed
+  }
+  private var customNameValid: Bool {
+    effectiveCustomName.range(of: "^[a-z][a-z0-9-]{0,23}$", options: .regularExpression) != nil
+  }
+
+  private static let osTemplates: [(id: String, label: String)] = [
     ("ubuntu-24.04", "Ubuntu 24.04 LTS"),
     ("debian-13", "Debian 13"),
     ("fedora-45", "Fedora 45"),
@@ -870,7 +987,7 @@ struct LabWorkspacePage: View {
     if let initialPreset, !initialPreset.isEmpty { return initialPreset }
     return mode == .cybersec ? "linux-sec" : "docker-dev"
   }
-  private var needsReplace: Bool { rows.contains { $0.action == "UPDATE" } }
+  private var needsReplace: Bool { !customMode && rows.contains { $0.action == "UPDATE" } }
   private var tightMemory: Bool {
     guard hostRAM > 0 else { return false }
     let projected =
@@ -878,37 +995,26 @@ struct LabWorkspacePage: View {
       * 1_073_741_824
     return Double(projected) / Double(hostRAM) > 0.72
   }
-  private var builderNameValid: Bool {
-    builderName.range(of: "^[a-z][a-z0-9-]{0,23}$", options: .regularExpression) != nil
-  }
-  private var parsedBuilderPorts: [Int] {
-    builderPorts.split(separator: ",")
-      .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-      .filter { (1...65535).contains($0) }
-  }
-  private var builderJSON: String {
-    let portsText = parsedBuilderPorts.map(String.init).joined(separator: ", ")
-    return """
-      {
-        "schemaVersion": 1,
-        "name": "\(builderName)",
-        "description": "Custom MAC-SL \(mode == .cybersec ? "CyberSec" : "Linux") lab",
-        "machines": [
-          {
-            "name": "\(builderName)",
-            "template": "\(builderTemplate)",
-            "cpus": \(builderCPU),
-            "ram": \(builderRAM),
-            "disk": \(builderDisk),
-            "ports": [\(portsText)]
-          }
-        ]
-      }
-      """
-  }
   private var labShortName: String {
     if presets.contains(where: { $0.id == selectedSource }) { return selectedSource }
     return URL(fileURLWithPath: selectedSource).deletingPathExtension().lastPathComponent
+  }
+  private var matchingToolCategories: [String] {
+    switch labShortName {
+    case "sec-net": ["Network & Recon"]
+    case "linux-sec": ["Host Hardening & EDR"]
+    case "sec-forensics": ["Forensics, RE & Malware"]
+    case "sec-redblue": ["Exploitation & Red Team", "Web & API Security"]
+    case "docker-dev", "podman-dev": ["Containers & Registries"]
+    case "k3s-dev": ["Kubernetes & Mesh"]
+    case "devops-ci": ["CI/CD & GitOps"]
+    case "linux-sysadmin", "web-stack": ["Linux & Sysadmin", "Observability & Load"]
+    default: mode == .cybersec ? ["Network & Recon"] : ["Containers & Registries"]
+    }
+  }
+  private var matchingTools: [LabTool] {
+    let cats = Set(matchingToolCategories)
+    return LabTool.catalog(for: mode).filter { cats.contains($0.category) }
   }
 
   func fmtBytes(_ b: Int64) -> String {
@@ -949,6 +1055,16 @@ struct LabWorkspacePage: View {
     message = nil
     isError = false
     allowReplace = false
+    if let p = presets.first(where: { $0.id == source }) {
+      let firstTemplate = p.templates.components(separatedBy: " + ").first ?? p.templates
+      customLabName = p.id
+      customTemplate = firstTemplate.trimmingCharacters(in: .whitespaces)
+      customCPU = p.cpus
+      customRAM = p.ram
+      customDisk = p.disk
+    } else {
+      customLabName = URL(fileURLWithPath: source).deletingPathExtension().lastPathComponent
+    }
     do {
       let out = try await Engine.run(["lab", "preview", source])
       var parsed = [LabPreviewRow]()
@@ -982,6 +1098,31 @@ struct LabWorkspacePage: View {
 
   func applyLab(only: String? = nil) {
     guard !applying else { return }
+    if customMode || customPrivateNet {
+      guard customNameValid else {
+        isError = true
+        message = "Use 1–24 lowercase letters, digits or hyphens starting with a letter."
+        return
+      }
+      let vmName = effectiveCustomName
+      if store.machines.contains(where: { $0.id == vmName }) {
+        store.select(vmName)
+        if store.focused?.running == true {
+          store.open(vmName)
+        } else {
+          store.launch(vmName)
+        }
+        return
+      }
+      store.launch(
+        vmName,
+        create: [
+          customTemplate, "\(customCPU)", "\(customRAM)", "\(customDisk)",
+          "0", "0", "none", "default", "0", "auto", "0", "xfce",
+          customPrivateNet ? "private" : "internet",
+        ])
+      return
+    }
     applying = true
     message = nil
     isError = false
@@ -1005,190 +1146,181 @@ struct LabWorkspacePage: View {
     }
   }
 
-  func exportSelected(saveToFile: Bool) {
-    guard !exportVM.isEmpty else { return }
-    exportMsg = nil
-    Task {
-      do {
-        let json = try await Engine.run(["lab", "export", exportVM])
-        if saveToFile {
-          let panel = NSSavePanel()
-          panel.nameFieldStringValue = "\(exportVM).macsl.json"
-          if panel.runModal() == .OK, let url = panel.url {
-            try json.write(to: url, atomically: true, encoding: .utf8)
-            exportMsg = "Saved to \(url.lastPathComponent)"
-          }
-        } else {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(json, forType: .string)
-          exportMsg = "Copied \(exportVM) lab JSON to clipboard"
+  private var labHeaderAndTabs: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 5) {
+          Text(mode == .cybersec ? l10n.t("cybersec_lab") : l10n.t("devops_labs"))
+            .font(.system(size: 28, weight: .bold))
+          Text(
+            mode == .cybersec
+              ? "Isolated Linux security sandboxes and \(LabTool.cybersec.count) security tools."
+              : "Reusable container, Kubernetes & Linux labs backed by macsl.json."
+          )
+          .font(.system(size: 13.5))
+          .foregroundStyle(Color.muted)
         }
-      } catch {
-        exportMsg = error.localizedDescription
+        Spacer()
+        HStack(spacing: 6) {
+          Image(
+            systemName: mode == .cybersec ? "lock.shield.fill" : "shippingbox.fill"
+          ).foregroundStyle(Color.neon)
+          Text(mode == .cybersec ? "Isolated · Sandbox" : "Reusable · macsl.json")
+        }
+        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+        .foregroundStyle(.white.opacity(0.84))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .glass(999, 0.05)
       }
-    }
-  }
 
-  func saveAndPreviewBuilder() {
-    guard builderNameValid else { return }
-    builderMsg = nil
-    builderErr = false
-    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".mac-sl/labs")
-    let file = dir.appendingPathComponent("\(builderName).json")
-    do {
-      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      try builderJSON.write(to: file, atomically: true, encoding: .utf8)
-      activeTab = .presets
-      Task { await loadPreview(file.path) }
-    } catch {
-      builderErr = true
-      builderMsg = error.localizedDescription
+      HStack(spacing: 4) {
+        ForEach(LabTab.allCases, id: \.rawValue) { tab in
+          let active = activeTab == tab
+          Button {
+            activeTab = tab
+          } label: {
+            Text(tab.title(for: mode))
+              .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+              .foregroundStyle(active ? Color.neon : Color.muted)
+              .frame(maxWidth: .infinity)
+              .frame(height: 32)
+              .background(
+                active ? Color.neon.opacity(0.15) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          }
+        }
+      }
+      .padding(4)
+      .glass(11, 0.035)
     }
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          // Header + compact inline telemetry strip
-          VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-              VStack(alignment: .leading, spacing: 5) {
-                Text(mode == .cybersec ? l10n.t("cybersec_lab") : l10n.t("devops_labs"))
-                  .font(.system(size: 28, weight: .bold))
-                Text(
-                  mode == .cybersec
-                    ? "Isolated local Linux security, forensics, firewall & defensive lab sandboxes."
-                    : "Reusable container, Kubernetes, CI/CD & Linux sysadmin labs backed by macsl.json."
-                )
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color.muted)
-              }
-              Spacer()
-              HStack(spacing: 6) {
-                Image(
-                  systemName: mode == .cybersec ? "lock.shield.fill" : "shippingbox.fill"
-                ).foregroundStyle(Color.neon)
-                Text(mode == .cybersec ? "Isolated · Sandbox" : "Reusable · macsl.json")
-              }
-              .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-              .foregroundStyle(.white.opacity(0.84))
-              .padding(.horizontal, 11)
-              .padding(.vertical, 6)
-              .glass(999, 0.05)
-            }
-
-            HStack(spacing: 8) {
-              Label(
-                "\(fmtBytes(hostRAM)) RAM  ·  \(allocRAMGiB) GiB alloc  ·  \(ByteCountFormatter.string(fromByteCount: freeDisk, countStyle: .file)) free",
-                systemImage: "memorychip"
-              )
-              .font(.system(size: 11, weight: .medium, design: .monospaced))
-              .foregroundStyle(Color.muted)
-              if liveRSS > 0 {
-                Text("LIVE \(fmtBytes(liveRSS))")
-                  .font(.system(size: 10, weight: .bold, design: .monospaced))
-                  .foregroundStyle(Color.neon)
-                  .padding(.horizontal, 7).padding(.vertical, 2.5)
-                  .background(Color.neon.opacity(0.14), in: Capsule())
-              }
-              Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glass(9, 0.03)
-          }
-
-          // 3-tab switcher
-          HStack(spacing: 4) {
-            ForEach(LabTab.allCases, id: \.rawValue) { tab in
-              let active = activeTab == tab
-              Button {
-                activeTab = tab
-              } label: {
-                Text(tab.title(for: mode))
-                  .font(.system(size: 12.5, weight: active ? .semibold : .medium))
-                  .foregroundStyle(active ? Color.neon : Color.muted)
-                  .frame(maxWidth: .infinity)
-                  .frame(height: 32)
-                  .background(
-                    active ? Color.neon.opacity(0.15) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-              }
-            }
-          }
-          .padding(4)
-          .glass(11, 0.035)
-
-          switch activeTab {
-          case .presets:
-            presetsTab
-          case .tools:
-            LabToolsView(store: store, mode: mode)
-          case .builder:
-            builderTab
-          }
-        }
-        .padding(.horizontal, 32)
-        .padding(.vertical, 22)
-        .frame(maxWidth: 980)
-        .frame(maxWidth: .infinity)
-      }
-
-      Divider()
-
-      // Sticky Footer Bar
-      let hasExistingVM = rows.contains { r in store.machines.contains { $0.id == r.name } }
-      let selectedPreset = presets.first { $0.id == selectedSource }
-      HStack(spacing: 12) {
-        if hasExistingVM {
-          Button {
-            let cmd = "source ~/.mac-sl/labs/\(labShortName)/env.sh"
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(cmd, forType: .string)
-            store.notify("Copied lab env.sh command")
-          } label: {
-            Label("Copy env.sh", systemImage: "terminal")
-          }
-          .buttonStyle(QuietButton())
-        }
-        if let selectedPreset {
-          Text(
-            "\(selectedPreset.id)  ·  \(selectedPreset.cpus) vCPU  ·  \(selectedPreset.ram) GiB  ·  \(selectedPreset.disk) GiB"
+      if activeTab == .tools {
+        VStack(alignment: .leading, spacing: 18) {
+          labHeaderAndTabs
+          LabToolsView(
+            store: store, mode: mode, category: $toolsCategory,
+            highlightedToolID: $highlightedToolID
           )
-          .font(.system(size: 11.5, design: .monospaced))
-          .foregroundStyle(Color.muted)
-          .lineLimit(1)
-        } else {
-          Text(labShortName)
+            .frame(maxHeight: .infinity)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 20)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 1180, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 20) {
+            labHeaderAndTabs
+            presetsTab
+          }
+          .padding(.horizontal, 32)
+          .padding(.vertical, 22)
+          .frame(maxWidth: 980)
+          .frame(maxWidth: .infinity)
+        }
+
+        Divider()
+
+        // Sticky Footer Bar
+        let hasExistingVM = rows.contains { r in store.machines.contains { $0.id == r.name } }
+        let selectedPreset = presets.first { $0.id == selectedSource }
+        HStack(spacing: 12) {
+          if labStep > 0 {
+            Button {
+              labStep -= 1
+            } label: {
+              Label("Back", systemImage: "chevron.left")
+            }
+            .buttonStyle(QuietButton())
+          } else if hasExistingVM {
+            Button {
+              let cmd = "source ~/.mac-sl/labs/\(labShortName)/env.sh"
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(cmd, forType: .string)
+              store.notify("Copied lab env.sh command")
+            } label: {
+              Label("Copy env.sh", systemImage: "terminal")
+            }
+            .buttonStyle(QuietButton())
+          }
+          if customMode || customPrivateNet {
+            Text(
+              "\(effectiveCustomName)  ·  \(customTemplate)  ·  \(customCPU) vCPU  ·  \(customRAM) GiB  ·  \(customPrivateNet ? "Private" : "Internet")"
+            )
             .font(.system(size: 11.5, design: .monospaced))
             .foregroundStyle(Color.muted)
             .lineLimit(1)
-        }
-
-        Spacer()
-
-        Button {
-          applyLab()
-        } label: {
-          if applying {
-            LoadingSpinner()
+          } else if let selectedPreset {
+            Text(
+              "\(selectedPreset.id)  ·  \(selectedPreset.cpus) vCPU  ·  \(selectedPreset.ram) GiB  ·  \(selectedPreset.disk) GiB"
+            )
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundStyle(Color.muted)
+            .lineLimit(1)
           } else {
-            Label("Apply Lab", systemImage: "play.fill")
+            Text(labShortName)
+              .font(.system(size: 11.5, design: .monospaced))
+              .foregroundStyle(Color.muted)
+              .lineLimit(1)
+          }
+
+          Spacer()
+
+          if labStep == 0 {
+            Button {
+              labStep = 1
+            } label: {
+              HStack(spacing: 6) {
+                Text("Next: Configure")
+                Image(systemName: "arrow.right")
+              }
+            }
+            .buttonStyle(MainButton())
+          } else if labStep == 1 {
+            Button {
+              labStep = 2
+            } label: {
+              HStack(spacing: 6) {
+                Text("Next: Review & Launch")
+                Image(systemName: "arrow.right")
+              }
+            }
+            .buttonStyle(MainButton())
+            .disabled((customMode || customPrivateNet) && !customNameValid)
+          } else {
+            Button {
+              applyLab()
+            } label: {
+              if applying {
+                LoadingSpinner()
+              } else {
+                Label("Launch Lab", systemImage: "play.fill")
+              }
+            }
+            .buttonStyle(MainButton())
+            .disabled(
+              applying || (!customMode && !customPrivateNet && rows.isEmpty)
+                || ((customMode || customPrivateNet) && !customNameValid)
+                || (needsReplace && !allowReplace))
           }
         }
-        .buttonStyle(MainButton())
-        .disabled(applying || rows.isEmpty || (needsReplace && !allowReplace))
+        .padding(.horizontal, 32)
+        .padding(.vertical, 14)
+        .background(Color.black.opacity(0.45))
       }
-      .padding(.horizontal, 32)
-      .padding(.vertical, 14)
-      .background(Color.black.opacity(0.45))
     }
     .task(id: mode.rawValue) {
       activeTab = .presets
-      if exportVM.isEmpty { exportVM = store.machines.first?.id ?? "" }
-      builderName = mode == .cybersec ? "my-sec-lab" : "my-linux-lab"
-      builderTemplate = mode == .cybersec ? "debian-13" : "ubuntu-24.04"
+      labStep = 0
+      toolsCategory = "All"
+      highlightedToolID = nil
+      customMode = false
+      customPrivateNet = false
       await loadHost()
       await loadPresets()
       await loadPreview(defaultPresetID)
@@ -1202,7 +1334,16 @@ struct LabWorkspacePage: View {
   }
 
   private var presetsTab: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 20) {
+      if labStep > 0 {
+        FlowStepper(
+          steps: ["Select Lab", "Configure", "Review & Launch"],
+          current: $labStep,
+          canAdvance: { s in
+            s == 0 || !((customMode || customPrivateNet) && !customNameValid)
+          })
+      }
+
       if tightMemory {
         Label(
           "Memory is getting tight — consider running one lab at a time. Running VMs are never stopped automatically.",
@@ -1212,237 +1353,350 @@ struct LabWorkspacePage: View {
         .foregroundStyle(Color.orange)
       }
 
-      HStack {
-        Cap(mode == .cybersec ? "CyberSec lab templates" : "Built-in Linux & DevOps presets")
-        Spacer()
-        Button {
-          importJSON()
-        } label: {
-          Label("Import macsl.json…", systemImage: "square.and.arrow.down")
-        }
-        .buttonStyle(QuietButton())
-      }
-
-      LazyVGrid(
-        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: mode == .cybersec ? 2 : 3),
-        spacing: 10
-      ) {
-        ForEach(visiblePresets) { preset in
-          let active = selectedSource == preset.id
-          Button {
-            Task { await loadPreview(preset.id) }
-          } label: {
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                Image(systemName: preset.icon)
-                  .font(.system(size: 14, weight: .semibold))
-                  .foregroundStyle(active ? Color.neon : .white.opacity(0.8))
-                Spacer()
-                Text(preset.vmCount > 1 ? "\(preset.vmCount) VMs" : "1 VM")
-                  .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                  .foregroundStyle(active ? Color.neon : Color.muted)
-                  .padding(.horizontal, 6).padding(.vertical, 2)
-                  .background(
-                    (active ? Color.neon : Color.white).opacity(0.12), in: Capsule())
-              }
-              Text(preset.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-              Text(preset.summary)
-                .font(.caption)
-                .foregroundStyle(Color.muted)
-                .lineLimit(1)
-              HStack {
-                Text(preset.id)
-                  .font(.system(size: 10, design: .monospaced))
-                  .foregroundStyle(.white.opacity(0.45))
-                Spacer()
-                Text("\(preset.cpus)c · \(preset.ram)G · \(preset.disk)G")
-                  .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                  .foregroundStyle(active ? Color.neon.opacity(0.95) : .white.opacity(0.6))
-              }
-            }
-            .padding(13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(Highlight(active: active))
-          }
-        }
-      }
-
-      VStack(alignment: .leading, spacing: 8) {
-        Cap("Deployment preview")
-        if rows.isEmpty {
-          Text("Select a preset or import a macsl.json profile to preview changes.")
-            .font(.caption).foregroundStyle(Color.muted).padding(12)
-        } else {
-          ForEach(rows) { row in
-            let existing = store.machines.first { $0.id == row.name }
-            HStack(spacing: 10) {
-              Text(row.action)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(
-                  row.action == "REUSE"
-                    ? Color.neon : (row.action == "UPDATE" ? Color.orange : .white)
-                )
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(
-                  (row.action == "REUSE"
-                    ? Color.neon : (row.action == "UPDATE" ? Color.orange : Color.white))
-                    .opacity(0.14),
-                  in: RoundedRectangle(cornerRadius: 6))
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                  Text("\(row.name) · \(row.template)")
-                    .font(.system(size: 13, weight: .semibold))
-                  Text("\(row.cpus)c / \(row.ram)G / \(row.disk)G")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Color.muted)
-                  if let existing {
-                    Text(existing.running ? "Running" : "Stopped")
-                      .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                      .foregroundStyle(existing.running ? Color.neon : Color.muted)
-                      .padding(.horizontal, 6).padding(.vertical, 2)
-                      .background(Color.white.opacity(0.07), in: Capsule())
-                  }
-                }
-                Text(row.note).font(.caption).foregroundStyle(Color.muted)
-              }
-              Spacer()
-              if let existing {
-                if existing.running {
-                  Button("Open Shell") {
-                    store.select(existing.id)
-                    store.open(existing.id)
-                  }
-                  .buttonStyle(QuietButton())
-                } else {
-                  Button("Start") {
-                    store.launch(existing.id)
-                  }
-                  .buttonStyle(QuietButton())
-                }
-              } else if isError {
-                Button("Retry") { applyLab(only: row.name) }
-                  .buttonStyle(QuietButton())
-              }
-            }
-            .padding(12).glass(11, 0.04)
-          }
-        }
-      }
-
-      if needsReplace {
-        Toggle("Confirm replacing existing differing machine(s)", isOn: $allowReplace)
-          .toggleStyle(.checkbox)
-          .font(.caption)
-          .foregroundStyle(Color.orange)
-      }
-
-      if let message {
-        Text(message)
-          .font(.caption)
-          .foregroundStyle(isError ? Color.red : Color.neon)
-      }
-    }
-  }
-
-  private var builderTab: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      VStack(alignment: .leading, spacing: 8) {
-        Cap("Export existing machine")
-        if store.machines.isEmpty {
-          Text("No machines created yet — use the builder below to create a shareable profile.")
-            .font(.caption).foregroundStyle(Color.muted)
-        } else {
-          HStack(spacing: 10) {
-            Picker("Machine", selection: $exportVM) {
-              ForEach(store.machines) { m in Text("\(m.id) (\(m.distro.id))").tag(m.id) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-            Button("Copy JSON") { exportSelected(saveToFile: false) }
-              .buttonStyle(QuietButton())
-            Button("Save macsl.json…") { exportSelected(saveToFile: true) }
-              .buttonStyle(QuietButton())
-          }
-          if let exportMsg {
-            Text(exportMsg).font(.caption).foregroundStyle(Color.neon)
-          }
-        }
-      }
-      .padding(15).glass(12, 0.035)
-
-      VStack(alignment: .leading, spacing: 10) {
-        Cap("Quick custom lab builder")
-        HStack(spacing: 10) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Lab / VM Name").font(.caption2).foregroundStyle(Color.muted)
-            TextField("my-linux-lab", text: $builderName)
-              .textFieldStyle(.plain)
-              .font(.system(size: 12.5, design: .monospaced))
-              .padding(.horizontal, 10).frame(height: 36).glass(9, 0.05)
-          }
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Template").font(.caption2).foregroundStyle(Color.muted)
-            Picker("Template", selection: $builderTemplate) {
-              ForEach(Self.builderTemplates, id: \.id) { t in
-                Text(t.label).tag(t.id)
-              }
-            }
-            .labelsHidden()
-            .frame(width: 210, height: 36)
-            .glass(9, 0.05)
-          }
-        }
-        HStack(spacing: 10) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("CPU: \(builderCPU)").font(.caption2).foregroundStyle(Color.muted)
-            Stepper("CPU", value: $builderCPU, in: 1...16).labelsHidden()
-          }.padding(10).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
-          VStack(alignment: .leading, spacing: 4) {
-            Text("RAM: \(builderRAM) GiB").font(.caption2).foregroundStyle(Color.muted)
-            Stepper("RAM", value: $builderRAM, in: 1...32).labelsHidden()
-          }.padding(10).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Disk: \(builderDisk) GiB").font(.caption2).foregroundStyle(Color.muted)
-            Stepper("Disk", value: $builderDisk, in: 16...256, step: 8).labelsHidden()
-          }.padding(10).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Ports").font(.caption2).foregroundStyle(Color.muted)
-            TextField("3000, 8080", text: $builderPorts)
-              .textFieldStyle(.plain)
-              .font(.system(size: 12, design: .monospaced))
-              .padding(.horizontal, 9).frame(height: 30).glass(8, 0.05)
-          }.frame(width: 170)
-        }
-        ScrollView {
-          Text(builderJSON)
-            .font(.system(size: 11.5, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.86))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-        }
-        .frame(height: 150)
-        .glass(10, 0.045)
-
-        if let builderMsg {
-          Text(builderMsg).font(.caption).foregroundStyle(builderErr ? Color.red : Color.neon)
-        }
+      if labStep == 0 {
         HStack {
-          if !builderNameValid {
-            Text("Use lowercase letters, digits or hyphens (start with a letter).")
-              .font(.caption).foregroundStyle(Color.orange)
-          }
+          Cap(mode == .cybersec ? "CyberSec lab templates" : "Built-in Linux & DevOps presets")
           Spacer()
           Button {
-            saveAndPreviewBuilder()
+            importJSON()
           } label: {
-            Label("Save & Preview Lab", systemImage: "checkmark.circle.fill")
+            Label("Import macsl.json…", systemImage: "square.and.arrow.down")
           }
           .buttonStyle(QuietButton())
-          .disabled(!builderNameValid)
+        }
+
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 260, maximum: 520), spacing: 12)],
+          spacing: 12
+        ) {
+          ForEach(visiblePresets) { preset in
+            let active = selectedSource == preset.id
+            Button {
+              Task { await loadPreview(preset.id) }
+            } label: {
+              VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                  Image(systemName: preset.icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(active ? Color.neon : .white.opacity(0.8))
+                  Spacer()
+                  Text(preset.vmCount > 1 ? "\(preset.vmCount) VMs" : "1 VM")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(active ? Color.neon : Color.muted)
+                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .background(
+                      (active ? Color.neon : Color.white).opacity(0.12), in: Capsule())
+                }
+                Text(preset.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                Text(preset.summary)
+                  .font(.caption)
+                  .foregroundStyle(Color.muted)
+                  .lineLimit(1)
+                HStack {
+                  Text(preset.id)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+                  Spacer()
+                  Text("\(preset.cpus)c · \(preset.ram)G · \(preset.disk)G")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(active ? Color.neon.opacity(0.95) : .white.opacity(0.6))
+                }
+              }
+              .padding(16)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .modifier(Highlight(active: active))
+            }
+          }
+        }
+      } else if labStep == 2 {
+        VStack(alignment: .leading, spacing: 8) {
+          Cap("Deployment preview")
+          if rows.isEmpty {
+            Text("Select a preset or import a macsl.json profile to preview changes.")
+              .font(.caption).foregroundStyle(Color.muted).padding(12)
+          } else {
+            ForEach(rows) { row in
+              let existing = store.machines.first { $0.id == row.name }
+              HStack(spacing: 10) {
+                Text(row.action)
+                  .font(.system(size: 10, weight: .bold, design: .monospaced))
+                  .foregroundStyle(
+                    row.action == "REUSE"
+                      ? Color.neon : (row.action == "UPDATE" ? Color.orange : .white)
+                  )
+                  .padding(.horizontal, 8).padding(.vertical, 4)
+                  .background(
+                    (row.action == "REUSE"
+                      ? Color.neon : (row.action == "UPDATE" ? Color.orange : Color.white))
+                      .opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text("\(row.name) · \(row.template)")
+                      .font(.system(size: 13, weight: .semibold))
+                    Text("\(row.cpus)c / \(row.ram)G / \(row.disk)G")
+                      .font(.system(size: 10.5, design: .monospaced))
+                      .foregroundStyle(Color.muted)
+                    if let existing {
+                      Text(existing.running ? "Running" : "Stopped")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(existing.running ? Color.neon : Color.muted)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.white.opacity(0.07), in: Capsule())
+                    }
+                  }
+                  Text(row.note).font(.caption).foregroundStyle(Color.muted)
+                }
+                Spacer()
+                if let existing {
+                  if existing.running {
+                    Button("Open Shell") {
+                      store.select(existing.id)
+                      store.open(existing.id)
+                    }
+                    .buttonStyle(QuietButton())
+                  } else {
+                    Button("Start") {
+                      store.launch(existing.id)
+                    }
+                    .buttonStyle(QuietButton())
+                  }
+                } else if isError {
+                  Button("Retry") { applyLab(only: row.name) }
+                    .buttonStyle(QuietButton())
+                }
+              }
+              .padding(12).glass(11, 0.04)
+            }
+          }
+        }
+
+        if needsReplace {
+          Toggle("Confirm replacing existing differing machine(s)", isOn: $allowReplace)
+            .toggleStyle(.checkbox)
+            .font(.caption)
+            .foregroundStyle(Color.orange)
+        }
+
+        if let message {
+          Text(message)
+            .font(.caption)
+            .foregroundStyle(isError ? Color.red : Color.neon)
         }
       }
-      .padding(15).glass(12, 0.035)
+
+      if labStep == 1 {
+
+      // Lab Setup: Auto (Recommended) vs Custom OS / Resources / Network
+      let deployedVM = store.machines.first { $0.id == effectiveCustomName }
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(spacing: 10) {
+          Cap("Lab Setup & Network")
+          if let deployedVM {
+            HStack(spacing: 5) {
+              Circle()
+                .fill(deployedVM.running ? Color.green : Color.muted)
+                .frame(width: 6, height: 6)
+              Text(deployedVM.running ? "Running" : "Stopped")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(deployedVM.running ? Color.green : Color.muted)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(
+              (deployedVM.running ? Color.green : Color.white).opacity(0.1), in: Capsule())
+            Button(deployedVM.running ? "Open Shell" : "Start") {
+              if deployedVM.running {
+                store.select(deployedVM.id)
+                store.open(deployedVM.id)
+              } else {
+                store.launch(deployedVM.id)
+              }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.neon)
+          }
+          Spacer()
+          HStack(spacing: 3) {
+            Button {
+              customMode = false
+            } label: {
+              Text("Auto (Recommended)")
+                .font(.system(size: 11.5, weight: !customMode ? .semibold : .medium))
+                .foregroundStyle(!customMode ? Color.neon : Color.muted)
+                .padding(.horizontal, 11).frame(height: 26)
+                .background(
+                  !customMode ? Color.neon.opacity(0.15) : Color.clear,
+                  in: RoundedRectangle(cornerRadius: 7))
+            }
+            Button {
+              customMode = true
+            } label: {
+              Text("Custom (OS & Resources)")
+                .font(.system(size: 11.5, weight: customMode ? .semibold : .medium))
+                .foregroundStyle(customMode ? Color.neon : Color.muted)
+                .padding(.horizontal, 11).frame(height: 26)
+                .background(
+                  customMode ? Color.neon.opacity(0.15) : Color.clear,
+                  in: RoundedRectangle(cornerRadius: 7))
+            }
+          }
+          .padding(3)
+          .glass(9, 0.04)
+        }
+
+        if let p = presets.first(where: { $0.id == selectedSource }) {
+          HStack(spacing: 8) {
+            Text("ARM64")
+            Text("·")
+            Text("\(p.cpus) vCPU / \(p.ram) GiB / \(p.disk) GiB")
+            Text("·")
+            Text(p.templates)
+            Text("·")
+            Text(customPrivateNet ? "Offline Sandbox" : "NAT Internet")
+              .foregroundStyle(customPrivateNet ? Color.orange : Color.neon)
+          }
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(Color.muted)
+          .lineLimit(1)
+        }
+
+        if customMode {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Lab VM Name").font(.caption2).foregroundStyle(Color.muted)
+                TextField(labShortName, text: $customLabName)
+                  .textFieldStyle(.plain)
+                  .font(.system(size: 12.5, design: .monospaced))
+                  .padding(.horizontal, 10).frame(height: 36).glass(9, 0.05)
+              }
+              .frame(width: 210)
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Operating System").font(.caption2).foregroundStyle(Color.muted)
+                Picker("OS", selection: $customTemplate) {
+                  ForEach(Self.osTemplates, id: \.id) { t in Text(t.label).tag(t.id) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .glass(9, 0.05)
+              }
+            }
+            if !customNameValid {
+              Text("Use 1–24 lowercase letters, digits or hyphens starting with a letter.")
+                .font(.caption)
+                .foregroundStyle(Color.orange)
+            }
+            HStack(spacing: 10) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("CPU: \(customCPU) vCPU").font(.caption2).foregroundStyle(Color.muted)
+                Stepper("CPU", value: $customCPU, in: 1...16).labelsHidden()
+              }.padding(9).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
+              VStack(alignment: .leading, spacing: 4) {
+                Text("RAM: \(customRAM) GiB").font(.caption2).foregroundStyle(Color.muted)
+                Stepper("RAM", value: $customRAM, in: 1...32).labelsHidden()
+              }.padding(9).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Disk: \(customDisk) GiB").font(.caption2).foregroundStyle(Color.muted)
+                Stepper("Disk", value: $customDisk, in: 16...256, step: 8).labelsHidden()
+              }.padding(9).frame(maxWidth: .infinity, alignment: .leading).glass(9, 0.04)
+            }
+          }
+        }
+
+        HStack(spacing: 10) {
+          Button {
+            customPrivateNet = false
+          } label: {
+            HStack(spacing: 9) {
+              Image(systemName: "globe")
+                .foregroundStyle(!customPrivateNet ? Color.neon : Color.muted)
+              VStack(alignment: .leading, spacing: 2) {
+                Text("Internet (NAT)").font(.system(size: 12.5, weight: .semibold))
+                Text("Normal outbound internet for updates & packages").font(.caption2)
+                  .foregroundStyle(Color.muted)
+              }
+              Spacer()
+              Image(systemName: !customPrivateNet ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(!customPrivateNet ? Color.neon : .white.opacity(0.22))
+            }
+            .padding(11).frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(Highlight(active: !customPrivateNet))
+          }
+          Button {
+            customPrivateNet = true
+          } label: {
+            HStack(spacing: 9) {
+              Image(systemName: "lock.shield.fill")
+                .foregroundStyle(customPrivateNet ? Color.neon : Color.muted)
+              VStack(alignment: .leading, spacing: 2) {
+                Text("Private (Offline)").font(.system(size: 12.5, weight: .semibold))
+                Text("No outbound internet or DNS — isolated sandbox").font(.caption2)
+                  .foregroundStyle(Color.muted)
+              }
+              Spacer()
+              Image(systemName: customPrivateNet ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(customPrivateNet ? Color.neon : .white.opacity(0.22))
+            }
+            .padding(11).frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(Highlight(active: customPrivateNet))
+          }
+        }
+      }
+      .padding(14).glass(12, 0.035)
+
+      // Matching Tools for the Selected Lab (e.g. all 26 Network & Recon tools for sec-net)
+      if !matchingTools.isEmpty {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Cap("Tools for \(labShortName) (\(matchingTools.count))")
+            Text(matchingToolCategories.joined(separator: " · "))
+              .font(.caption2)
+              .foregroundStyle(Color.muted)
+            Spacer()
+            Button {
+              toolsCategory = matchingToolCategories.first ?? "All"
+              highlightedToolID = nil
+              activeTab = .tools
+            } label: {
+              HStack(spacing: 4) {
+                Text("Browse all tools")
+                Image(systemName: "arrow.right")
+              }
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(Color.neon)
+            }
+          }
+          LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 250, maximum: 480), spacing: 10)],
+            spacing: 10
+          ) {
+            ForEach(matchingTools) { tool in
+              Button {
+                toolsCategory = tool.category
+                highlightedToolID = tool.id
+                activeTab = .tools
+              } label: {
+                HStack(spacing: 11) {
+                  ToolLogo(tool: tool, size: 32)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(tool.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                    Text(tool.summary).font(.system(size: 11)).foregroundStyle(Color.muted)
+                      .lineLimit(1)
+                  }
+                  Spacer(minLength: 4)
+                  Image(systemName: "arrow.up.right").font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.muted)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Highlight(active: false))
+              }
+              .help("View \(tool.name) in Tools")
+            }
+          }
+        }
+      }
+      }
     }
   }
 }

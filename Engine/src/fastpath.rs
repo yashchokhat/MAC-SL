@@ -99,8 +99,17 @@ pub fn fast_vm_status(vm_dir: &Path) -> Option<&'static str> {
     None
 }
 
+fn shell_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
 /// Direct OpenSSH shell fast-path (~40ms vs ~350ms through Go `limactl shell`).
-pub fn direct_ssh_command(vm_dir: &Path, name: &str, extra_args: &[String]) -> Option<Command> {
+pub fn direct_ssh_command(
+    vm_dir: &Path,
+    name: &str,
+    extra_args: &[String],
+    force_tty: bool,
+) -> Option<Command> {
     let ssh_cfg = vm_dir.join("ssh.config");
     if !ssh_cfg.is_file() || ssh_cfg.is_symlink() {
         return None;
@@ -110,10 +119,13 @@ pub fn direct_ssh_command(vm_dir: &Path, name: &str, extra_args: &[String]) -> O
         return None;
     }
     let mut ssh = Command::new("/usr/bin/ssh");
+    if force_tty {
+        ssh.arg("-t");
+    }
     ssh.args(["-F"])
         .arg(&ssh_cfg)
         .args(["-o", "LogLevel=ERROR", "--", &format!("lima-{name}")])
-        .args(extra_args);
+        .args(extra_args.iter().map(|s| shell_quote(s)));
     Some(ssh)
 }
 
@@ -539,10 +551,30 @@ images:
         assert_eq!(stats.0, std::process::id() as i32);
         assert!(stats.1 > 0 && stats.3 >= 1);
         // Direct SSH fast-path requires ssh.config too
-        assert!(direct_ssh_command(&tmp, "demo", &[]).is_none());
+        assert!(direct_ssh_command(&tmp, "demo", &[], false).is_none());
         fs::write(tmp.join("ssh.config"), "Host lima-demo\n").unwrap();
-        let ssh = direct_ssh_command(&tmp, "demo", &[]).unwrap();
+        let ssh = direct_ssh_command(&tmp, "demo", &[], false).unwrap();
         assert_eq!(ssh.get_program(), "/usr/bin/ssh");
+        let args_no_tty: Vec<String> = ssh
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args_no_tty.contains(&"-t".to_string()));
+        let ssh_tty = direct_ssh_command(
+            &tmp,
+            "demo",
+            &["sh".into(), "-lc".into(), "echo 'hi there'".into()],
+            true,
+        )
+        .unwrap();
+        let args_tty: Vec<String> = ssh_tty
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_tty.contains(&"-t".to_string()));
+        assert!(args_tty.contains(&"'sh'".to_string()));
+        assert!(args_tty.contains(&"'-lc'".to_string()));
+        assert!(args_tty.contains(&"'echo '\\''hi there'\\'''".to_string()));
         // Clean stop (ha.pid removed, ssh.config kept) -> Stopped
         fs::remove_file(tmp.join("ha.pid")).unwrap();
         assert_eq!(fast_vm_status(&tmp), Some("Stopped"));

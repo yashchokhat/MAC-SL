@@ -15,29 +15,46 @@ struct Sky: View {
   var tour: Bool
   var body: some View {
     ZStack {
-      Color.black
+      LinearGradient(
+        colors: [Color(hex: 0x0C0F14), Color(hex: 0x07090D), Color(hex: 0x040507)],
+        startPoint: .top, endPoint: .bottom)
       if tour {
         RadialGradient(
-          colors: [Color.white.opacity(0.13), .clear], center: UnitPoint(x: 0.76, y: 0.49),
-          startRadius: 0, endRadius: 390)
+          colors: [Color(hex: 0x9FB6D4).opacity(0.14), .clear], center: UnitPoint(x: 0.76, y: 0.49),
+          startRadius: 0, endRadius: 420)
       } else {
         RadialGradient(
-          colors: [Color.neon.opacity(0.10), .clear], center: .topLeading, startRadius: 0,
-          endRadius: 340)
+          colors: [Color.neon.opacity(0.11), Color(hex: 0x223044).opacity(0.08), .clear],
+          center: .topLeading, startRadius: 0, endRadius: 460)
+        RadialGradient(
+          colors: [Color.white.opacity(0.035), .clear],
+          center: UnitPoint(x: 0.85, y: 0.08), startRadius: 0, endRadius: 380)
       }
     }.ignoresSafeArea()
   }
 }
 extension View {
   func glass(_ radius: CGFloat = 18, _ alpha: Double = 0.08) -> some View {
-    self.background(
-      .white.opacity(alpha), in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+    let topAlpha = min(0.95, max(0.28, alpha * 5.2 + 0.24))
+    let botAlpha = min(0.92, max(0.22, alpha * 3.6 + 0.16))
+    return self.background(
+      LinearGradient(
+        colors: [
+          Color(hex: 0x1D222B).opacity(topAlpha),
+          Color(hex: 0x10141B).opacity(botAlpha),
+        ],
+        startPoint: .topLeading, endPoint: .bottomTrailing),
+      in: RoundedRectangle(cornerRadius: radius, style: .continuous)
     )
     .overlay(
       RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(
         LinearGradient(
-          colors: [.white.opacity(0.2), .white.opacity(0.075), .white.opacity(0.115)],
-          startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8))
+          colors: [
+            Color.white.opacity(0.26),
+            Color.white.opacity(0.06),
+            Color.white.opacity(0.12),
+          ],
+          startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.85))
   }
 }
 struct MainButton: ButtonStyle {
@@ -50,12 +67,19 @@ struct MainButton: ButtonStyle {
     .padding(.horizontal, 22 * scale).frame(height: 43 * scale)
     .background(
       LinearGradient(
-        colors: [Color.neon, Color.neon.opacity(0.9)], startPoint: .topLeading,
-        endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 11 * scale)
+        colors: [Color(hex: 0x45BCFF), Color.neon, Color(hex: 0x168CE0)],
+        startPoint: .top, endPoint: .bottom),
+      in: RoundedRectangle(cornerRadius: 11 * scale, style: .continuous)
     )
-    .shadow(color: Color.neon.opacity(0.21), radius: 12, y: 4)
-    .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
-    .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    .overlay(
+      RoundedRectangle(cornerRadius: 11 * scale, style: .continuous).stroke(
+        LinearGradient(
+          colors: [Color.white.opacity(0.42), Color.white.opacity(0.08), .clear],
+          startPoint: .top, endPoint: .bottom),
+        lineWidth: 0.9))
+    .shadow(color: Color.neon.opacity(0.26), radius: 12, y: 4)
+    .opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.4)
+    .scaleEffect(configuration.isPressed ? 0.975 : 1)
     .animation(.smooth(duration: 0.16), value: configuration.isPressed)
   }
 }
@@ -148,7 +172,21 @@ struct QuietButton: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.font(.system(size: 13, weight: .medium))
-      .padding(.horizontal, 13).frame(height: 36).glass(9, configuration.isPressed ? 0.13 : 0.055)
+      .padding(.horizontal, 13).frame(height: 36)
+      .background(
+        LinearGradient(
+          colors: [
+            Color(hex: configuration.isPressed ? 0x2A3240 : 0x222833).opacity(0.75),
+            Color(hex: 0x13171F).opacity(0.75),
+          ],
+          startPoint: .top, endPoint: .bottom),
+        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(
+          LinearGradient(
+            colors: [.white.opacity(0.24), .white.opacity(0.06), .white.opacity(0.11)],
+            startPoint: .topLeading, endPoint: .bottomTrailing),
+          lineWidth: 0.8))
       .opacity(enabled ? 1 : 0.4)
   }
 }
@@ -165,13 +203,28 @@ struct Highlight: ViewModifier {
   @ViewState private var hover = false
   func body(content: Content) -> some View {
     content.background(
-      active ? Color.neon.opacity(0.12) : Color.white.opacity(hover ? 0.086 : 0.035),
-      in: RoundedRectangle(cornerRadius: 12)
+      LinearGradient(
+        colors: active
+          ? [Color.neon.opacity(0.18), Color(hex: 0x122638).opacity(0.65)]
+          : [
+            Color(hex: hover ? 0x262D38 : 0x1A1F28).opacity(hover ? 0.72 : 0.56),
+            Color(hex: hover ? 0x171C24 : 0x10141A).opacity(hover ? 0.68 : 0.52),
+          ],
+        startPoint: .topLeading, endPoint: .bottomTrailing),
+      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 12).stroke(
-        active ? Color.neon.opacity(0.95) : .white.opacity(hover ? 0.24 : 0.1),
-        lineWidth: active ? 1.2 : 0.8)
+      RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(
+        LinearGradient(
+          colors: active
+            ? [Color.neon.opacity(0.95), Color.neon.opacity(0.45), Color.neon.opacity(0.75)]
+            : [
+              .white.opacity(hover ? 0.30 : 0.16),
+              .white.opacity(hover ? 0.08 : 0.045),
+              .white.opacity(hover ? 0.16 : 0.09),
+            ],
+          startPoint: .topLeading, endPoint: .bottomTrailing),
+        lineWidth: active ? 1.15 : 0.8)
     )
     .contentShape(Rectangle()).onHover { hover = $0 }.animation(
       .easeOut(duration: 0.16), value: hover
@@ -225,14 +278,66 @@ struct LoadingSpinner: View {
   }
 }
 
-struct PageTransitionOverlay: View {
+struct FlowStepper: View {
+  let steps: [String]
+  @Binding var current: Int
+  var canAdvance: (Int) -> Bool = { _ in true }
+
   var body: some View {
-    ZStack {
-      Color.black.opacity(0.62)
-      LoadingSpinner()
+    HStack(spacing: 0) {
+      ForEach(Array(steps.enumerated()), id: \.offset) { idx, title in
+        let done = idx < current
+        let active = idx == current
+        let allowed = idx <= current || (idx == current + 1 && canAdvance(current))
+        Button {
+          if allowed { current = idx }
+        } label: {
+          HStack(spacing: 8) {
+            ZStack {
+              Circle()
+                .fill(
+                  done
+                    ? Color.neon.opacity(0.22)
+                    : active ? Color.neon : Color.white.opacity(0.08))
+              Circle()
+                .stroke(
+                  (done || active) ? Color.neon : Color.white.opacity(0.18), lineWidth: 1)
+              if done {
+                Image(systemName: "checkmark")
+                  .font(.system(size: 10, weight: .heavy))
+                  .foregroundStyle(Color.neon)
+              } else {
+                Text("\(idx + 1)")
+                  .font(.system(size: 11, weight: .bold, design: .monospaced))
+                  .foregroundStyle(active ? Color.ink : Color.muted)
+              }
+            }
+            .frame(width: 24, height: 24)
+            Text(title)
+              .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+              .foregroundStyle(active ? .white : (done ? Color.neon : Color.muted))
+              .lineLimit(1)
+              .fixedSize()
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            active ? Color.neon.opacity(0.12) : Color.clear,
+            in: Capsule())
+          .contentShape(Capsule())
+        }
+        .disabled(!allowed)
+        if idx < steps.count - 1 {
+          Rectangle()
+            .fill(done ? Color.neon.opacity(0.55) : Color.white.opacity(0.12))
+            .frame(height: 1.5)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+        }
+      }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
+    .padding(.horizontal, 10)
+    .padding(.vertical, 8)
+    .glass(14, 0.04)
   }
 }
