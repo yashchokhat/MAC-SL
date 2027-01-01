@@ -1,85 +1,49 @@
-# AGENTS.md — MAC-SL
+# MAC-SL contributor guide
 
-Instructions and key invariants for AI coding agents working in this repository.
+MAC-SL 0.6.0 is an Apple Silicon macOS app for managing ARM64 Linux VMs, graphical desktops, terminals, SSH and labs using its own **100% Lima-free native Rust + Apple `Virtualization.framework` engine** (`msl` + `msl-vz` + static ARM64 Linux `msl-guest`). Read [AI_CONTEXT.md](AI_CONTEXT.md) for runtime flows, storage formats and module ownership.
 
-## Project Overview
+## Build, test and run
 
-**MAC-SL** (v0.5.0) is a native macOS Apple Silicon (ARM64) Linux desktop manager and terminal app.
-It has three layers:
-1. **Desktop UI (`App/*.swift`)** — Swift 5, SwiftUI + AppKit (`NSTextView`), targeting `arm64-apple-macosx14.0` (compiled directly with `swiftc`, no Xcode project or SwiftPM).
-2. **Process Boundary / Engine (`Engine/src/main.rs`)** — Zero-dependency Rust binary (`msl`) that validates all arguments, manages `~/.mac-sl/*.spec` metadata, executes bundled `limactl` or `/usr/bin/ssh`, and sets up PTY sessions (`setsid` + `TIOCSCTTY`).
-3. **Virtualization Runtime (bundled)** — Lima 2.3.2 (`limactl`, `lima-guestagent.Linux-aarch64.gz`, templates) using Apple's Virtualization.framework (`--vm-type=vz`, `--arch=aarch64`, `--mount-none`, `--containerd=none`).
-
-For deep module-by-module documentation, data flows, and state machines, read [AI_CONTEXT.md](AI_CONTEXT.md).
-
-## Commands
-
-Run from the repository root (`/Users/yash/Desktop/MAC-SL`):
+Run from the repository root on an Apple Silicon Mac with Swift and Rust (no Homebrew or Lima required).
 
 ```sh
-# Build the full MAC-SL.app bundle (Rust release + Swift app + AppIcon + Lima bundling + ad-hoc codesign)
-./Scripts/build.sh
-
-# Run full test suite (cargo test + isolated mock-limactl/mock-ssh Swift Smoke tests)
-./Tests/test.sh
-
-# Launch the built macOS app
-open MAC-SL.app
-
-# Rust checks (also enforced in CI)
 cargo fmt --manifest-path Engine/Cargo.toml --check
+cargo fmt --manifest-path Guest/Cargo.toml --check
 cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+cargo clippy --manifest-path Guest/Cargo.toml --all-targets --locked -- -D warnings
+./Tests/test.sh
+./Scripts/build.sh
+open ./MAC-SL.app
 ```
 
-## Critical Invariants & Rules
+- The build uses Swift 5 mode and targets `arm64-apple-macosx14.0` directly (`LSMinimumSystemVersion = 14.0`). No external `limactl`, `LIMA_PREFIX`, or `.build/vendor/` bundle is required.
+- Both `Engine/` (`msl`) and `Guest/` (`msl-guest`) are 100% `std`-only Rust with zero external crates and offline-buildable. Do not add crates without explicit approval. Use Apple system frameworks and direct `swiftc` builds.
+- `msl-guest` cross-compiles statically for `aarch64-unknown-linux-musl` using the bundled `rust-lld` symlinked to `.build/bin/ld.lld`.
+- The isolated tests (`Tests/test.sh`) use temporary `HOME` fixtures, mock legacy Lima scripts (under `MACSL_BACKEND=lima`), local sockets, and PTYs. Use `Tests/live-vm.sh --backend vz --matrix` separately for real-guest Apple Silicon checks.
+- Never commit `.build/`, `Engine/target/`, `Guest/target/`, `MAC-SL.app/` or `generated_images/`.
 
-1. **Distro Catalog Sync (Strict)**
-   - `Engine/src/main.rs` (`const DISTROS`) and `App/Model.swift` (`Distro.all`) **must match in exact order and IDs** (currently 18 templates across 9 OS families).
-   - Every ID must correspond to a bundled Lima template at `runtime/share/lima/templates/<id>.yaml`.
-   - `Tests/Smoke.swift` and `Scripts/build.sh` verify this automatically.
+## Contracts to preserve
 
-2. **Security & Process Boundary**
-   - The Swift app never invokes `limactl` or `/usr/bin/ssh` directly; all calls go through `Engine/src/main.rs` (`msl`).
-   - `msl` validates machine names (`^[a-z][a-z0-9-]{0,23}$`), templates (whitelist), resource ranges (`cpus: 1..=32`, `ram: 1..=64`, `disk: 8..=512`), and SSH destinations (hostname/IP, user, port) without ever invoking a shell.
-   - `msl delete` requires `--confirm <name>`, refuses symlinks, verifies the VM is `Stopped`, and only removes `<name>.spec` after `limactl delete` succeeds.
-   - SSH sessions force `StrictHostKeyChecking=ask`, `ForwardAgent=no`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, `ConnectTimeout=15`.
+### Catalog and configuration
 
-3. **Zero External Dependencies**
-   - `Engine/Cargo.toml` uses only Rust `std` (built with `--offline`). Do not add crates without explicit approval.
-   - `App/*.swift` uses only Apple system frameworks (`SwiftUI`, `AppKit`, `Foundation`, `Network`, `Darwin`) and compiles via a single `swiftc` invocation.
+- Keep `DISTROS` and `CATALOG_OUTPUT` in `Engine/src/main.rs`, `catalog::NATIVE_IMAGES` in `Engine/src/catalog.rs`, and `Distro.all` in `App/Model.swift` identical in order and IDs. There are 55 built-in ARM64 templates in 19 families, plus extensible custom ARM64 `.qcow2`/`.img` JSON templates under `~/.mac-sl/templates/<id>.json`.
+- Update family grouping, desktop eligibility, Rust parity tests, Swift smoke assertions, the daemon count in `Tests/test.sh` and user-facing counts together. Use `msl catalog` and `msl vz-catalog` to verify order.
+- Preserve the 14-field `.spec` layout plus optional 15th backend field (`vz` | `lima`, defaulting to `vz` for new VMs and `lima` when reading legacy 14-field specs). Coordinate changes across create, edit, clone, list, restore, migrate and Swift parsing.
+- Preserve the Rust limits of 1–32 CPUs, 1–64 GiB RAM and 8–512 GiB disk. Machine names match `^[a-z][a-z0-9-]{0,23}$`. Validate template, mount, shell, DNS, ports, desktop and network at the process boundary. Prevent disk shrinking.
 
-4. **On-Disk State**
-   - Machine specs: `~/.mac-sl/<name>.spec` (TSV: `<template>\t<cpu>\t<ram>\t<disk>`)
-   - Lima VM data/disks: `~/.mac-sl/vms/<name>/` (`LIMA_HOME`)
-   - Shared download cache: `~/Library/Caches/lima/download/by-url-sha256/`
-   - Never commit `.build/`, `Engine/target/`, `MAC-SL.app/`, or `generated_images/`.
+### Execution and data safety
 
-5. **UI & Code Style**
-   - Compact, flat Swift files in `App/` with `@MainActor` `Workspace` as the single source of truth.
-   - Respect `@Environment(\.accessibilityReduceMotion)` for animations.
-   - `typealias ViewState<T> = SwiftUI.State<T>` is used in `App/Model.swift` to avoid name clashes.
-   - When adding a new `.swift` file in `App/`, update the explicit file list in `Tests/test.sh` (line 42) if needed by `Tests/Smoke.swift` (`Scripts/build.sh` globs `App/*.swift`).
+- Route all VM lifecycle, OpenSSH, and `msl-guest` (`AF_VSOCK`) operations through the bundled Rust `msl` engine. Keep interactive PTY setup in `Terminal.swift` and Rust `terminal()`. Prefer argv.
+- External SSH requires validated destinations, host key prompting, disabled agent forwarding, cleared forwards, disabled local commands and a 15-second timeout. Keep the desktop tunnel separate, loopback-only (`OP_DESKTOP_DIAL` on port `6080`, blocked on general `OP_TCP_DIAL`/`OP_UDP_RELAY`), and independent of SSH multiplexing. Keep credentials out of logs and command arguments.
+- Require exact-name confirmation for reset and delete. Preserve stopped-state and ownership checks, symlink rejection on deletion, and non-destructive migration (`msl migrate <name>` preserves `~/.mac-sl/vms/<name>/` untouched until the user explicitly removes it). Restore checkpoints into a distinct machine with regenerated identity and remapped ports.
+- Keep sharing opt-in (`VirtioFS`). Distinguish a shared project folder from the VM disk. Private networking uses a blackhole `VZFileHandleNetworkDeviceAttachment` with static non-routable link-local `169.254.254.2/30` (`optional: true`, zero gateway, zero DNS) while keeping host↔guest control alive over `AF_VSOCK`.
+- Preserve `msl-vz` entitlements (`App/MAC-SL.entitlements`) and signing order (`msl-vz` first, then `MAC-SL.app`, then `codesign --verify --deep --strict`).
 
-## Repository Map
+### UI and integration
 
-| Path | Role |
-|---|---|
-| `Engine/src/main.rs` | Rust `msl` CLI: validation, Lima & SSH wrapper, PTY session leader, unit tests |
-| `Engine/Cargo.toml` | Rust package config (`msl` v0.5.0, edition 2021, thin LTO, stripped release) |
-| `App/WorkspaceView.swift` | `@main MacSLApp`, `Root`, `Sidebar`, `Setup`, `Overview`, `MachineView`, `TabStrip`, `Actions`, menu shortcuts |
-| `App/Model.swift` | `Distro`, `Machine`, `Engine` process runner, `Workspace` (`ObservableObject` state & lifecycle) |
-| `App/Terminal.swift` | `Console` (VT100/ANSI emulator), `Session` (PTY manager), `KeyboardView` (`NSTextView`), `ConsoleView`, `TerminalPane` |
-| `App/SSH.swift` | `SSHDestination` parser/validator, `SSHSheet`, `RemoteShell` |
-| `App/Activity.swift` | `Download` (Lima cache progress & HTTP size probe), `MachineAction`, `Confirmation`, `Activity` (staged progress & log parser) |
-| `App/Panels.swift` | `ConfirmPanel`, `ActivityPanel`, `Profile` presets, `Preferences` (Settings) |
-| `App/Benchmark.swift` | `BenchSample`, `SpeedDial`, `BenchmarkPanel` (192 local `msl catalog` calls) |
-| `App/Tour.swift` | 6-slide onboarding tour (`Tour`, `TourLayout`, `Asset`, `navigationGlass`) |
-| `App/Scenes.swift` | Interactive 4-step `EngineWalkthrough` view for Tour slide 4 |
-| `App/Design.swift` | Theme colors (`neon` `#27A9FF`, `muted`, `ink`), `Sky`, `.glass()`, `MainButton`, `QuietButton`, `DistroIcon`, `Highlight`, `MachineArt` |
-| `App/Info.plist` | macOS bundle metadata (`com.yashchokhat.macsl`, v0.5.0) |
-| `App/Assets/` | `Stack.png` + `Slide1.png`..`Slide5.png` |
-| `Scripts/build.sh` | Full build & bundling pipeline |
-| `Scripts/Icon.swift` | Generates `.build/AppIcon.icns` from `App/Assets/Stack.png` |
-| `Tests/test.sh` | End-to-end isolated test harness (Rust tests + fake `limactl`/SSH + Swift `Smoke`) |
-| `Tests/Smoke.swift` | Swift integration/smoke test runner |
-| `.github/workflows/test.yml` | GitHub Actions CI (`macos-26`: rustfmt, clippy, swiftc, Icon, plutil, `Tests/test.sh`) |
+- Keep shared state in the main-actor `Workspace`. Serialize foreground lifecycle work through `busy`, preserve cancellation and background progress, and keep unrelated tabs usable. Reuse one `DesktopTunnel` per VM across display modes.
+- Keep `Engine.run` off Swift's cooperative thread pool (`DispatchQueue.global`) so blocking pipe reads cannot starve CI or UI tasks.
+- Respect Reduce Motion, use the existing design components and `ViewState<T>` alias, and keep localization keys consistent across 12 languages.
+- Keep VertexAI opt-in and scoped to machine CLI views. Bundle the Python worker as a resource and keep dependency installation optional. Store provider credentials only in Keychain, pass them over stdin and keep model text out of shell commands. Preserve separate approval for running fixed guest checks and sharing their results.
+- Maintain unique tool IDs within the DevOps and CyberSec catalogs (80 and 168 entries). Preserve the running Docker VM fallback and the separate `ai-llm` launch path.
+- `Scripts/build.sh` globs `App/*.swift`. Add any files needed by Smoke to the explicit compiler list in `Tests/test.sh`. Check CI in `.github/workflows/test.yml` and `.github/workflows/catalog-check.yml` when build inputs change.

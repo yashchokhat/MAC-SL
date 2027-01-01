@@ -655,6 +655,7 @@ struct Preferences: View {
   @ObservedObject private var l10n = L10n.shared
   @AppStorage("terminalFont") private var font = 14
   @AppStorage("defaultProfile") private var preset = Profile.auto.rawValue
+  @AppStorage("vmEngine") private var vmEngine = "vz"
   @AppStorage("showStatus") private var status = true
   @ViewState private var vmBytes: Int64?
   @ViewState private var cacheBytes: Int64?
@@ -745,6 +746,26 @@ struct Preferences: View {
       Toggle(l10n.t("show_status_bar"), isOn: $status).toggleStyle(.switch)
       Divider()
       Cap(l10n.t("storage_engine"))
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(l10n.t("vm_engine")).fontWeight(.medium)
+            Text(l10n.t("vm_engine_hint")).font(.caption).foregroundStyle(Color.muted)
+          }
+          Spacer(minLength: 10)
+          Picker(l10n.t("vm_engine"), selection: $vmEngine) {
+            Text(l10n.t("engine_vz_recommended")).tag("vz")
+            Text(l10n.t("engine_lima_legacy")).tag("lima")
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 280)
+          .onChange(of: vmEngine) { _, newValue in
+            Task { _ = try? await Engine.run(["engine-set", newValue]) }
+          }
+        }
+      }
+      .padding(11).glass(10, 0.04)
       HStack(spacing: 12) {
         VStack(alignment: .leading, spacing: 3) {
           Text(l10n.t("virtual_disks")).font(.caption).foregroundStyle(Color.muted)
@@ -796,8 +817,10 @@ struct Preferences: View {
       Divider()
       HStack {
         Button(l10n.t("restore_defaults")) {
+          UserDefaults.standard.set(false, forKey: "terminalAI")
           font = 14
           preset = Profile.auto.rawValue
+          vmEngine = "vz"
           status = true
           l10n.language = .en
         }.foregroundStyle(Color.neon)

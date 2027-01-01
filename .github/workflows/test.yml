@@ -67,6 +67,38 @@ jobs:
           for m in re.findall(r"(?:src|href)=\"(docs/assets/[^\"]+)\"", readme):
               assert os.path.isfile(m), f"Missing README asset: {m}"
               print("FOUND ASSET:", m)'
+      - name: Build self-contained Lima-free MAC-SL.app and verify codesign
+        run: |
+          rm -rf .build/vendor MAC-SL.app
+          LIMA_PREFIX=/nonexistent ./Scripts/build.sh
+          codesign --verify --deep --strict MAC-SL.app
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - MAC-SL.app/Contents/Info.plist)" = "14.0"
+          test ! -e MAC-SL.app/Contents/Resources/runtime/bin/limactl
+          test ! -e MAC-SL.app/Contents/Resources/runtime/share/lima
+          test -x MAC-SL.app/Contents/Resources/runtime/bin/msl
+          test -x MAC-SL.app/Contents/Resources/runtime/bin/msl-vz
+      - name: Verify 55-template parity across Rust catalog, VZ manifest & Swift Distro.all
+        run: |
+          python3 - <<'PY'
+          import re, subprocess
+          msl = "./Engine/target/release/msl"
+          if not __import__("os").path.exists(msl):
+              subprocess.check_call(["cargo", "build", "--manifest-path", "Engine/Cargo.toml", "--offline"])
+              msl = "./Engine/target/debug/msl"
+          cat_ids = subprocess.check_output([msl, "catalog"], text=True).strip().splitlines()
+          vz_rows = subprocess.check_output([msl, "vz-catalog"], text=True).strip().splitlines()
+          vz_ids = []
+          for r in vz_rows:
+              parts = r.split("\t")
+              if parts[1] == "primary":
+                  vz_ids.append(parts[0])
+          assert len(cat_ids) == 55, f"Expected 55 catalog IDs, got {len(cat_ids)}"
+          assert cat_ids == vz_ids, f"Parity mismatch between catalog and vz-catalog"
+          swift = open("App/Model.swift", encoding="utf-8").read()
+          for tid in cat_ids:
+              assert f'"{tid}"' in swift, f"Missing {tid} in App/Model.swift"
+          print(f"PARITY_OK: {len(cat_ids)} templates match across msl catalog, vz-catalog, and App/Model.swift")
+          PY
       - name: Run isolated end-to-end test suite
         run: ./Tests/test.sh
 

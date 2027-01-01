@@ -36,8 +36,28 @@ struct Download {
   static func sample(_ name: String, home: URL? = nil, since: Date? = nil) async -> Download? {
     await Task.detached(priority: .utility) {
       let fm = FileManager.default
-      let config = (home ?? fm.homeDirectoryForCurrentUser).appendingPathComponent(
-        ".mac-sl/vms/\(name)/lima.yaml")
+      let baseHome = home ?? fm.homeDirectoryForCurrentUser
+      // Check Native VZ image cache first (`~/.mac-sl/cache/images/*/image.part`)
+      let vzCache = baseHome.appendingPathComponent(".mac-sl/cache/images")
+      if let vzItems = try? fm.contentsOfDirectory(at: vzCache, includingPropertiesForKeys: nil) {
+        var latestVZ: (Date, Download)?
+        for folder in vzItems {
+          let part = folder.appendingPathComponent("image.part")
+          guard
+            let info = try? part.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+            let bytes = info.fileSize, let date = info.contentModificationDate,
+            since == nil || date >= since!,
+            let link = try? String(contentsOf: folder.appendingPathComponent("url.txt"), encoding: .utf8)
+              .trimmingCharacters(in: .whitespacesAndNewlines),
+            let url = URL(string: link), url.scheme == "https",
+            latestVZ == nil || date > latestVZ!.0
+          else { continue }
+          latestVZ = (date, Download(source: url, bytes: Int64(bytes)))
+        }
+        if let found = latestVZ?.1 { return found }
+      }
+      // Legacy Lima cache fallback
+      let config = baseHome.appendingPathComponent(".mac-sl/vms/\(name)/lima.yaml")
       guard let yaml = try? String(contentsOf: config, encoding: .utf8),
         let cache =
           (home?.appendingPathComponent("Library/Caches")

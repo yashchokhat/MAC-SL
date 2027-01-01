@@ -209,56 +209,71 @@ enum Engine {
   ) async throws -> String {
     let task = Process()
     return try await withTaskCancellationHandler {
-      try await Task.detached(priority: .userInitiated) {
-        let pipe = Pipe()
-        task.executableURL = url
-        task.arguments = args
-        if !env.isEmpty {
-          task.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
-        }
-        task.standardOutput = pipe
-        task.standardError = pipe
-        task.standardInput = FileHandle.nullDevice
-        try task.run()
-        try? pipe.fileHandleForWriting.close()
-        var log = ""
-        var pending = Data()
-        while true {
-          if Task.isCancelled {
-            if task.isRunning { task.terminate() }
-            throw CancellationError()
-          }
-          let part = pipe.fileHandleForReading.availableData
-          if part.isEmpty { break }
-          log += String(decoding: part, as: UTF8.self)
-          if let onLine {
-            pending.append(part)
-            while let split = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
-              let line = String(decoding: pending[..<split], as: UTF8.self)
-              pending.removeSubrange(...split)
-              if !line.isEmpty { await onLine(line) }
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            let pipe = Pipe()
+            task.executableURL = url
+            task.arguments = args
+            var mergedEnv = ProcessInfo.processInfo.environment
+            if mergedEnv["MACSL_BACKEND"] == nil && env["MACSL_BACKEND"] == nil {
+              mergedEnv["MACSL_BACKEND"] = UserDefaults.standard.string(forKey: "vmEngine") ?? "vz"
             }
-            if log.count > 32000 { log = String(log.suffix(16000)) }
+            if !env.isEmpty {
+              mergedEnv = mergedEnv.merging(env) { _, new in new }
+            }
+            task.environment = mergedEnv
+            task.standardOutput = pipe
+            task.standardError = pipe
+            task.standardInput = FileHandle.nullDevice
+            try task.run()
+            try? pipe.fileHandleForWriting.close()
+            var log = ""
+            var pending = Data()
+            while true {
+              if Task.isCancelled {
+                if task.isRunning { task.terminate() }
+                continuation.resume(throwing: CancellationError())
+                return
+              }
+              let part = pipe.fileHandleForReading.availableData
+              if part.isEmpty { break }
+              log += String(decoding: part, as: UTF8.self)
+              if let onLine {
+                pending.append(part)
+                while let split = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
+                  let line = String(decoding: pending[..<split], as: UTF8.self)
+                  pending.removeSubrange(...split)
+                  if !line.isEmpty {
+                    let captured = line
+                    Task { @MainActor in onLine(captured) }
+                  }
+                }
+                if log.count > 32000 { log = String(log.suffix(16000)) }
+              }
+            }
+            if let onLine, !pending.isEmpty {
+              let captured = String(decoding: pending, as: UTF8.self)
+              Task { @MainActor in onLine(captured) }
+            }
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else {
+              let last = log.split(separator: "\n").suffix(4).joined(separator: "\n")
+              continuation.resume(
+                throwing: NSError(
+                  domain: "MAC-SL", code: Int(task.terminationStatus),
+                  userInfo: [
+                    NSLocalizedDescriptionKey: last.isEmpty
+                      ? "The Linux runtime exited unexpectedly." : String(last.suffix(1200))
+                  ]))
+              return
+            }
+            continuation.resume(returning: log)
+          } catch {
+            continuation.resume(throwing: error)
           }
         }
-        if Task.isCancelled {
-          if task.isRunning { task.terminate() }
-          throw CancellationError()
-        }
-        if let onLine, !pending.isEmpty { await onLine(String(decoding: pending, as: UTF8.self)) }
-        task.waitUntilExit()
-        if Task.isCancelled { throw CancellationError() }
-        guard task.terminationStatus == 0 else {
-          let last = log.split(separator: "\n").suffix(4).joined(separator: "\n")
-          throw NSError(
-            domain: "MAC-SL", code: Int(task.terminationStatus),
-            userInfo: [
-              NSLocalizedDescriptionKey: last.isEmpty
-                ? "The Linux runtime exited unexpectedly." : String(last.suffix(1200))
-            ])
-        }
-        return log
-      }.value
+      }
     } onCancel: {
       if task.isRunning {
         task.terminate()
@@ -701,6 +716,7 @@ enum WorkspacePage: Hashable {
           if stages.contains(.image) {
             busy?.advance(.image)
             try await track(["prefetch", name])
+            busy?.advance(.boot)
           } else {
             busy?.advance(.boot)
           }

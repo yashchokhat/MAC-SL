@@ -57,6 +57,36 @@ impl BackendKind {
     }
 }
 
+/// Resolves the engine used for newly created VMs:
+/// `MACSL_BACKEND` env var > `~/.mac-sl/engine.conf` > `BackendKind::Vz` (default since 0.6.0).
+pub fn default_backend_kind(root: &Path) -> BackendKind {
+    if let Ok(raw) = std::env::var("MACSL_BACKEND") {
+        if let Some(kind) = BackendKind::parse(&raw) {
+            return kind;
+        }
+    }
+    read_engine_pref(root)
+}
+
+pub fn read_engine_pref(root: &Path) -> BackendKind {
+    let p = root.join("engine.conf");
+    if p.is_symlink() || !p.is_file() {
+        return BackendKind::Vz;
+    }
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| BackendKind::parse(&s))
+        .unwrap_or(BackendKind::Vz)
+}
+
+pub fn write_engine_pref(root: &Path, kind: BackendKind) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let p = root.join("engine.conf");
+    let tmp = root.join("engine.conf.tmp");
+    fs::write(&tmp, format!("{}\n", kind.as_str())).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
 pub struct BackendContext {
     pub root: PathBuf,
     pub lima_home: PathBuf,
@@ -148,7 +178,14 @@ pub struct LimaBackend;
 
 impl LimaBackend {
     fn limactl_cmd(&self, ctx: &BackendContext) -> Command {
-        let mut cmd = Command::new(&ctx.limactl_bin);
+        let resolved = if ctx.limactl_bin.is_file() {
+            ctx.limactl_bin.clone()
+        } else if let Some(ext) = crate::which_in_path("limactl") {
+            PathBuf::from(ext)
+        } else {
+            ctx.limactl_bin.clone()
+        };
+        let mut cmd = Command::new(resolved);
         cmd.env("LIMA_HOME", &ctx.lima_home)
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env_remove("LIMA_TEMPLATES_PATH")
@@ -390,8 +427,24 @@ impl VmBackend for VzBackend {
             mounts: req.mounts,
         };
         vz::init_native_vm(&ctx.vz_root, &spec)?;
+        let vm_dir = self.vm_dir(ctx, req.name);
+        let skip_fetch = cfg!(test)
+            || std::env::var("MACSL_VZ_SKIP_IMAGE_FETCH")
+                .ok()
+                .is_some_and(|v| v == "1");
+        if !skip_fetch {
+            if let Some(entry) = crate::catalog::lookup(req.template) {
+                let fetched = fastpath::fetch_native_image(&ctx.root, entry)?;
+                let base_raw = fetched.with_file_name("base.raw");
+                vz::ensure_golden_base_raw(&fetched, &base_raw)?;
+                if let Err(err) = vz::provision_vm_from_golden(&ctx.vz_root, req.name, &base_raw) {
+                    let _ = fs::remove_dir_all(&vm_dir);
+                    return Err(err);
+                }
+            }
+        }
         let guest_bin = ctx.vz_bin.with_file_name("msl-guest");
-        let _ = vz::stage_guest_agent(&self.vm_dir(ctx, req.name), &guest_bin);
+        let _ = vz::stage_guest_agent(&vm_dir, &guest_bin);
         Ok(())
     }
 
@@ -400,7 +453,7 @@ impl VmBackend for VzBackend {
         if !self.exists(ctx, name) {
             return Err("Cannot verify the native VZ machine.".into());
         }
-        vz::spawn_vz_runner(&ctx.vz_bin, &vm_dir)
+        vz::spawn_vz_detached(&ctx.vz_bin, &vm_dir)
     }
 
     fn stop(&self, ctx: &BackendContext, name: &str) -> Result<(), String> {

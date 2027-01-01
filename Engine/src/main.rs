@@ -6,6 +6,7 @@ mod daemon;
 mod fastpath;
 mod guest_client;
 mod labs;
+mod migrate;
 mod qcow2;
 mod sha256;
 mod vz;
@@ -133,7 +134,7 @@ homebrew-linux\n\
 experimental/u7s\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | host-llm-status ollama|vllm | host-llm-install ollama|vllm | host-llm-start ollama|vllm [MODEL] | host-llm-stop ollama|vllm | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | llm-setup NAME ollama|vllm [MODEL] | llm-status NAME ollama|vllm | llm-models NAME ollama|vllm | llm-pull NAME ollama|vllm MODEL | llm-rm NAME ollama|vllm MODEL | llm-prompt NAME ollama|vllm MODEL | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-catalog | vz-fetch TEMPLATE | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]]] | vz-edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]] | vz-run NAME | vz-resume NAME | vz-ping NAME | vz-exec NAME -- CMD... | vz-shell NAME [CMD...] | vz-ports NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | host-llm-status ollama|vllm | host-llm-install ollama|vllm | host-llm-start ollama|vllm [MODEL] | host-llm-stop ollama|vllm | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | llm-setup NAME ollama|vllm [MODEL] | llm-status NAME ollama|vllm | llm-models NAME ollama|vllm | llm-pull NAME ollama|vllm MODEL | llm-rm NAME ollama|vllm MODEL | llm-prompt NAME ollama|vllm MODEL | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-catalog | vz-fetch TEMPLATE | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]]] | vz-edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]] | vz-run NAME | vz-resume NAME | vz-ping NAME | vz-exec NAME -- CMD... | vz-shell NAME [CMD...] | vz-ports NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | engine-get | engine-set lima|vz | migrate NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -1547,6 +1548,33 @@ fi
         println!("UNPACKED\t{size}");
         return Ok(());
     }
+    if op == "engine-get" {
+        println!("{}", backend::default_backend_kind(&root).as_str());
+        return Ok(());
+    }
+    if op == "engine-set" {
+        let Some(kind) = a.get(1).and_then(|s| backend::BackendKind::parse(s)) else {
+            return Err("Engine must be 'lima' or 'vz'.".into());
+        };
+        backend::write_engine_pref(&root, kind)?;
+        println!("{}", kind.as_str());
+        return Ok(());
+    }
+    if op == "migrate" {
+        if a.len() != 2 || !valid(&a[1]) {
+            return Err(USAGE.into());
+        }
+        let user_home = PathBuf::from(env::var("HOME").map_err(|_| "No home folder".to_string())?);
+        let exe_dir = env::current_exe()
+            .map_err(|e| e.to_string())?
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let limactl = exe_dir.join("limactl");
+        let vz_bin = exe_dir.join("msl-vz");
+        let ctx = backend::BackendContext::new(&root, &home, &limactl, &vz_bin);
+        return migrate::migrate_lima_to_vz(&ctx, &a[1], &user_home);
+    }
     if op == "vz-catalog" {
         print!("{}", catalog::dump_manifest_tsv());
         return Ok(());
@@ -1555,12 +1583,24 @@ fi
         if a.len() != 2 {
             return Err(USAGE.into());
         }
-        let entry = catalog::lookup(&a[1])
-            .ok_or_else(|| format!("Template '{}' is not yet in the native VZ catalog.", a[1]))?;
-        let image_path = fastpath::fetch_native_image(&root, entry)?;
-        let base_raw = image_path.with_file_name("base.raw");
-        let size = vz::ensure_golden_base_raw(&image_path, &base_raw)?;
-        println!("GOLDEN_READY\t{}\t{size}", entry.id);
+        let resolved = catalog::lookup_with_custom(&root, &a[1])
+            .ok_or_else(|| format!("Template '{}' is not in the native VZ catalog.", a[1]))?;
+        match resolved {
+            catalog::ResolvedTemplate::Builtin(entry) => {
+                let image_path = fastpath::fetch_native_image(&root, entry)?;
+                let base_raw = image_path.with_file_name("base.raw");
+                let size = vz::ensure_golden_base_raw(&image_path, &base_raw)?;
+                println!("GOLDEN_READY\t{}\t{size}", entry.id);
+            }
+            catalog::ResolvedTemplate::Custom(custom) => {
+                println!(
+                    "CUSTOM_TEMPLATE\t{}\t{}\t{}",
+                    custom.id,
+                    custom.url,
+                    custom.fallback_urls.len()
+                );
+            }
+        }
         return Ok(());
     }
     if op == "vz-prepare" {
@@ -1603,8 +1643,8 @@ fi
     let exe_dir = exe.parent().unwrap();
     let bin = exe_dir.join("limactl");
     let vz_bin = exe_dir.join("msl-vz");
-    if !bin.is_file() {
-        return Err("The bundled Linux runtime is missing. Rebuild MAC-SL.".into());
+    if !vz_bin.is_file() && !bin.is_file() {
+        return Err("The native hypervisor runtime (msl-vz) is missing. Rebuild MAC-SL.".into());
     }
     let ctx = backend::BackendContext::new(&root, &home, &bin, &vz_bin);
     let mut cmd = Command::new(&bin);
@@ -1623,7 +1663,9 @@ fi
             "create" => {
                 let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
                 let (args, extra) = config(&a[1..], &user_home)?;
-                if yaml.exists() {
+                let kind = backend::default_backend_kind(&root);
+                let backend = ctx.backend(kind);
+                if yaml.exists() || backend.exists(&ctx, name) {
                     return Err("An environment already uses this name.".into());
                 }
                 use io::Write;
@@ -1637,26 +1679,57 @@ fi
                 } else {
                     0
                 };
-                writeln!(
-                    file,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    a[2],
-                    a[3],
-                    a[4],
-                    a[5],
-                    extra.rosetta,
-                    extra.nested,
-                    extra.mount,
-                    extra.shell,
-                    extra.ssh_port,
-                    extra.dns,
-                    extra.gui,
-                    gui_port,
-                    extra.desktop,
-                    extra.network
-                )
-                .map_err(|e| e.to_string())?;
-                let backend = ctx.backend(backend::BackendKind::Lima);
+                if kind == backend::BackendKind::Vz {
+                    writeln!(
+                        file,
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tvz",
+                        a[2],
+                        a[3],
+                        a[4],
+                        a[5],
+                        extra.rosetta,
+                        extra.nested,
+                        extra.mount,
+                        extra.shell,
+                        extra.ssh_port,
+                        extra.dns,
+                        extra.gui,
+                        gui_port,
+                        extra.desktop,
+                        extra.network
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    writeln!(
+                        file,
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        a[2],
+                        a[3],
+                        a[4],
+                        a[5],
+                        extra.rosetta,
+                        extra.nested,
+                        extra.mount,
+                        extra.shell,
+                        extra.ssh_port,
+                        extra.dns,
+                        extra.gui,
+                        gui_port,
+                        extra.desktop,
+                        extra.network
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                let mut mounts = Vec::new();
+                if kind == backend::BackendKind::Vz && (extra.mount == "ro" || extra.mount == "rw")
+                {
+                    mounts.push(vz::VzMount {
+                        tag: "home".into(),
+                        host_path: user_home.clone(),
+                        guest_path: user_home,
+                        read_only: extra.mount == "ro",
+                    });
+                }
                 let create_req = backend::CreateRequest {
                     name,
                     template: &a[2],
@@ -1668,15 +1741,19 @@ fi
                     gui: extra.gui == "1",
                     network: extra.network,
                     dns: &extra.dns,
-                    mounts: &[],
+                    mounts: &mounts,
                     lima_args: &args,
                 };
                 let res = backend.create(&ctx, &create_req);
-                if !yaml.exists() {
-                    let _ = fs::remove_file(spec);
+                if !backend.exists(&ctx, name) {
+                    let _ = fs::remove_file(&spec);
                 }
                 res?;
-                if extra.network == "private" && yaml.is_file() && !yaml.is_symlink() {
+                if kind == backend::BackendKind::Lima
+                    && extra.network == "private"
+                    && yaml.is_file()
+                    && !yaml.is_symlink()
+                {
                     let priv_block = "\nprovision:\n- mode: system\n  script: |\n    #!/bin/sh\n    ip route del default 2>/dev/null || true\n    ip -6 route del default 2>/dev/null || true\n";
                     if let Ok(existing_yaml) = fs::read_to_string(&yaml) {
                         if !existing_yaml.contains("ip route del default") {

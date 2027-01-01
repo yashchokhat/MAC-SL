@@ -7,9 +7,9 @@ struct EngineWalkthrough: View {
   @Environment(\.accessibilityReduceMotion) private var reduce
   static let steps = [
     ("slider.horizontal.3", "SwiftUI Desktop", "Choose a Linux distro, CPU, RAM and disk limit."),
-    ("gearshape.2", "Rust Engine (msl)", "Validate every argument and isolate the runtime."),
-    ("cpu", "Lima + Apple VZ", "Prepare the virtual disk and boot ARM64 Linux."),
-    ("terminal", "Native Linux Shell", "Attach a PTY terminal directly to the running VM."),
+    ("gearshape.2", "Rust Engine (msl)", "Validate every argument and manage APFS CoW disks."),
+    ("cpu", "Native Apple VZ (msl-vz)", "Boot ARM64 Linux directly via Apple Virtualization.framework."),
+    ("terminal", "Native Guest Agent (vsock)", "Attach low-latency PTY shells & port forwarding over AF_VSOCK."),
   ]
   var body: some View {
     let u = size / 512

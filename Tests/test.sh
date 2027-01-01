@@ -32,11 +32,14 @@ for d in "$LIMA_HOME"/*; do
   printf '%s\t%s\n' "$n" "$status"
 done;;
 shell) test -t 0 || exit 1
-while read -r cmd value; do echo "result-$value"; done;;
+printf '$ '
+while read -r cmd value; do echo "result-$value"; printf '$ '; done;;
 *) exit 2;;
 esac
 SCRIPT
 chmod +x "$dir/limactl"
+test "$(HOME="$temp" "$dir/msl" engine-get)" = "vz"
+export MACSL_BACKEND=lima
 HOME="$temp" "$dir/msl" create demo ubuntu-24.04 2 2 24
 HOME="$temp" "$dir/msl" create gui-demo ubuntu-24.04 4 4 48 0 0 none default 0 auto 1
 grep -Eq $'\t1\t60[0-9]{2}(\txfce|\tgnome|\tkde)?(\tinternet|\tprivate)?$|\t1\t61[0-7][0-9](\txfce|\tgnome|\tkde)?(\tinternet|\tprivate)?$' "$temp/.mac-sl/gui-demo.spec"
@@ -105,7 +108,7 @@ fi
 exec "$0-real" "$@"
 WRAPPER
 chmod +x "$dir/msl"
-HOME="$temp" "$temp/test"
+MACSL_BACKEND=lima HOME="$temp" "$temp/test"
 
 test ! -e "$temp/.mac-sl/demo.spec"
 test ! -e "$temp/.mac-sl/vms/demo"

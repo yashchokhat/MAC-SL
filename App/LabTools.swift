@@ -340,7 +340,7 @@ struct LabTool: Identifiable, Hashable {
       MSL=\(Self.shQuote(mslPath))
       VM=\(Self.shQuote(vmName))
       printf '\\033[36;1mMAC-SL\\033[0m · \\033[1m%s\\033[0m \\033[2m(%s)\\033[0m\\n\\n' '\(safeName)' '\(safeCat)'
-      if [ ! -f "$HOME/.mac-sl/vms/$VM/lima.yaml" ]; then
+      if [ ! -f "$HOME/.mac-sl/vz/$VM/config.json" ] && [ ! -f "$HOME/.mac-sl/vms/$VM/lima.yaml" ]; then
         printf '\\033]999;LOAD:Preparing isolated environment…\\007'
         printf '\\033[2mPreparing isolated tool environment (first-time setup)…\\033[0m\\n'
         "$MSL" create "$VM" docker 2 2 24 || exit 1

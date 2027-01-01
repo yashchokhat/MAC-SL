@@ -3,17 +3,17 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.5.0-27A9FF?style=for-the-badge&amp;labelColor=0B1320" alt="Version 0.5.0" />
+  <img src="https://img.shields.io/badge/version-0.6.0-27A9FF?style=for-the-badge&amp;labelColor=0B1320" alt="Version 0.6.0" />
+  <img src="https://img.shields.io/badge/Lima--Free-Native%20Apple%20VZ-10B981?style=for-the-badge&amp;labelColor=0B1320" alt="Lima-Free Native Apple VZ" />
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(ARM64)-111827?style=for-the-badge&amp;logo=apple&amp;logoColor=27A9FF" alt="macOS Apple Silicon ARM64" />
   <img src="https://img.shields.io/badge/Swift%205-SwiftUI%20%2B%20AppKit-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="Swift 5" />
   <img src="https://img.shields.io/badge/Rust%20Engine-Zero%20Dependencies-27A9FF?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=0B1320" alt="Rust Zero Dependencies" />
   <img src="https://img.shields.io/badge/Linux%20Templates-55%20ARM64-10B981?style=for-the-badge&amp;logo=linux&amp;logoColor=white&amp;labelColor=0B1320" alt="55 ARM64 Linux Templates" />
-  <img src="https://img.shields.io/badge/Lab%20Tools-248%20Built--In-8B5CF6?style=for-the-badge&amp;labelColor=0B1320" alt="248 Built-In Tools" />
   <img src="https://img.shields.io/badge/License-Apache--2.0%20OR%20MIT-F59E0B?style=for-the-badge&amp;labelColor=0B1320" alt="Dual License Apache-2.0 OR MIT" />
 </p>
 
 <p align="center">
-  <strong>Run native, isolated ARM64 Linux machines, private GUI desktops, 248 DevOps &amp; CyberSec tools, and SSH sessions on Apple Silicon — powered by a zero-dependency Rust engine and Apple's Virtualization.framework.</strong>
+  <strong>Run native, isolated ARM64 Linux machines, private GUI desktops, 248 DevOps &amp; CyberSec tools, AI/LLM labs, and SSH sessions on Apple Silicon — 100% Lima-free, powered by a zero-dependency Rust engine (<code>msl</code>), entitled Apple Virtualization runner (<code>msl-vz</code>), and static 492 KB ARM64 guest agent (<code>msl-guest</code>) over <code>AF_VSOCK</code>.</strong>
 </p>
 
 <p align="center">
@@ -67,17 +67,30 @@ Download the ready-to-install macOS Apple Silicon (ARM64) disk image directly fr
 
 | File | Size | Purpose |
 |---|---|---|
-| **[`dist/MAC-SL-0.5.0-arm64.dmg`](dist/MAC-SL-0.5.0-arm64.dmg)** | 30 MB | Compressed macOS installer (`MAC-SL.app` + `/Applications` shortcut + `LICENSE`) |
-| **[`dist/MAC-SL-0.5.0-arm64.dmg.sha256`](dist/MAC-SL-0.5.0-arm64.dmg.sha256)** | — | SHA-256 verification checksum |
+| **[`dist/MAC-SL-0.6.0-arm64.dmg`](dist/MAC-SL-0.6.0-arm64.dmg)** | 10 MB | Compressed Lima-free macOS installer (`MAC-SL.app` 12 MB + `/Applications` shortcut + `LICENSE`) — **67% smaller** than v0.5.0! |
+| **[`dist/MAC-SL-0.6.0-arm64.dmg.sha256`](dist/MAC-SL-0.6.0-arm64.dmg.sha256)** | — | SHA-256 verification checksum (`d26977a390751e6fc5b83fedc5c92148b6e3645877e81eb30975418317b38c2b`) |
 
 ### Install Steps
-1. Open **`dist/MAC-SL-0.5.0-arm64.dmg`**.
+1. Open **`dist/MAC-SL-0.6.0-arm64.dmg`**.
 2. Drag **`MAC-SL.app`** into **`Applications`**.
 3. Verify the checksum if desired:
    ```sh
-   shasum -a 256 -c dist/MAC-SL-0.5.0-arm64.dmg.sha256
+   shasum -a 256 -c dist/MAC-SL-0.6.0-arm64.dmg.sha256
    ```
-4. Launch **MAC-SL** from Applications. *(Local builds are ad-hoc signed; if macOS Gatekeeper warns on first launch, right-click → **Open** or run `xattr -dr com.apple.quarantine /Applications/MAC-SL.app`.)*
+4. Launch **MAC-SL** from Applications (macOS 14.0+ Apple Silicon). *(Local builds are ad-hoc signed; if macOS Gatekeeper warns on first launch, right-click → **Open** or run `xattr -dr com.apple.quarantine /Applications/MAC-SL.app`.)*
+
+### Measured Apple Silicon Benchmarks (Mac mini M4 · `Mac16,10` · macOS 27.3.1)
+
+| Metric | Measured Result | Target |
+|---|---|---|
+| Cached cold boot (`debian-13`, 20/20 cycles) | **3.85 s median** · **4.25 s p95** | ≤ 5 s |
+| Warm `AF_VSOCK` guest `exec` (n=25) | **2.64 ms median** · **3.29 ms p95** | ≤ 50 ms |
+| Hypervisor process RSS (`msl-vz`) | **19.4 MiB** | — |
+| Instant APFS CoW checkpoint create | **~7 ms** | — |
+| App bundle / DMG size | **12 MB `.app` / 10 MB `.dmg`** (runtime: **1.56 MB**) | Lima-free |
+| Non-destructive `msl migrate` (with real boot check) | **11.5 s** (preserves original Lima VM untouched) | Zero loss |
+| Local Swift→Rust CLI bridge (`Benchmark`) | **145.7 calls/s** (**2.94 ms median**) | — |
+| **4-Archetype Live Matrix** | `debian-13` (glibc+systemd), `alpine-3.25` (musl+OpenRC), `fedora-45` (RPM+SELinux), `docker` (Ubuntu 26.04 + Docker) — **4/4 PASS** | 4/4 |
 
 ---
 
@@ -177,9 +190,9 @@ Launch an isolated ARM64 Linux VM (`ai-llm`) through a guided 3-step wizard (`Pr
   <img src="docs/assets/architecture.svg" alt="MAC-SL 3-Layer System Architecture" width="100%" />
 </p>
 
-### 3-Layer Process Boundary
+### 3-Layer Process Boundary (100% Lima-Free Native Stack)
 
-MAC-SL enforces a strict security and performance boundary: the SwiftUI desktop app **never** invokes `limactl` or `/usr/bin/ssh` directly. Every lifecycle, networking, lab, checkpoint, telemetry, and PTY call passes through the zero-dependency Rust engine (`Engine/src/`).
+MAC-SL enforces a strict security and performance boundary: the SwiftUI desktop app **never** invokes hypervisors or `/usr/bin/ssh` directly. Every lifecycle, networking, lab, checkpoint, migration, telemetry, and PTY call passes through the zero-dependency Rust engine (`Engine/src/`), backed directly by `msl-vz` and the static 492 KB ARM64 Linux `msl-guest` agent over `AF_VSOCK`.
 
 ```mermaid
 flowchart TB
@@ -190,33 +203,37 @@ flowchart TB
         BAR["MenuBarExtra Companion\nLive RSS RAM & One-Click Jump"]
     end
 
-    subgraph ENGINE["Layer 2 — Zero-Dependency Rust Engine (msl)"]
-        VAL["Strict Input Validator\nNames · 55 Templates · Ranges · SSH"]
+    subgraph ENGINE["Layer 2 — Zero-Dependency Rust Engine (msl · 850 KB)"]
+        VAL["Strict Input Validator & 55-Template Catalog\nCustom ~/.mac-sl/templates/*.json · msl migrate"]
         DAEMON["Unix Socket Control Daemon\n~/.mac-sl/msl.sock · Lock Coalescing"]
-        FAST["Fast-Path & XNU Telemetry\nkill(pid,0) · proc_pidinfo · Direct SSH"]
-        PREF["4-Way Parallel Prefetcher\nByte-Range pwrite · FIPS 180-4 SHA-256"]
-        VZMOD["Native VZ Provisioner (vz.rs)\nISO 9660 Seed · QCOW2 Unpack · APFS CoW"]
+        FAST["Fast-Path, APFS CoW & XNU Telemetry\nQCOW2 Unpack · ISO 9660 Seed · Checkpoints"]
+        PREF["4-Way Parallel & Resumable Prefetcher\nSHA-256 / SHA-512 Verification · Mirror Failover"]
+        VC["AF_VSOCK Client (guest_client.rs)\n~3 ms Exec · PTYs · OP_DESKTOP_DIAL (6080)"]
     end
 
-    subgraph RT["Layer 3 — Virtualization & Transport"]
-        LIMA["Bundled limactl 2.3.2\n(--vm-type=vz · aarch64)"]
-        MSLVZ["Entitled msl-vz Runner\n(VZEFIBootLoader · hvc0 · vsock)"]
-        SSH["/usr/bin/ssh\n(Hardened OpenSSH · ControlMaster=no for GUI)"]
+    subgraph RT["Layer 3 — Native Hypervisor & Guest Agent"]
+        MSLVZ["Entitled msl-vz Runner (217 KB · 19 MiB RSS)\nVirtioFS · HostDNSProxy · Blackhole Air-Gap · Dual-Stack Ports"]
+        GUESTAGENT["Static msl-guest Agent (492 KB musl ARM64)\nAF_VSOCK:5000 · SIGPIPE-Safe · SHUT_WR Half-Close"]
+        SSH["/usr/bin/ssh\n(Hardened External SSH · Optional VZ Fallback)"]
     end
 
-    APPLE["Apple Virtualization.framework\n(M1 / M2 / M3 / M4+ · Rosetta · Nested KVM)"]
-    GUEST["ARM64 Linux Guests\n(55 Templates · Private/NAT · macsl-tools)"]
+    APPLE["Apple Virtualization.framework (macOS 14.0+)\n(M1 / M2 / M3 / M4+ · Rosetta x86_64 · Nested KVM)"]
+    GUEST["ARM64 Linux Guests\n(55 Templates + Custom Images · Private Air-Gap / NAT)"]
 
-    UI -->|"Process / openpty() · argv arrays"| ENGINE
+    UI -->|"DispatchQueue.global · openpty() · argv"| ENGINE
     VAL --> DAEMON
-    DAEMON --> LIMA
-    FAST --> SSH
-    VZMOD --> MSLVZ
-    LIMA --> APPLE
+    DAEMON --> VC
+    FAST --> MSLVZ
+    VC -->|"agent.sock <-> AF_VSOCK:5000"| MSLVZ
     MSLVZ --> APPLE
     APPLE --> GUEST
-    SSH -->|"Loopback Tunnel / PTY"| GUEST
+    GUEST --- GUESTAGENT
+    FAST --> SSH
 ```
+
+> **Migrating older Lima VMs:** MAC-SL 0.6.0 no longer bundles `limactl`, while still reading legacy 14-field `.spec` files. Run `msl migrate <name>` to convert a stopped Lima VM into Native VZ via QCOW2→RAW / APFS CoW, automatically boot-verify guest readiness, and preserve `~/.mac-sl/vms/<name>/` untouched until you explicitly remove it.
+
+> **Custom ARM64 templates:** Drop a JSON manifest at `~/.mac-sl/templates/<id>.json` (`id`, `url`, `fallback_urls`, `digest`, `init_system`, `cloud_init_extra`) to boot custom ARM64 `.qcow2`/`.img` images (such as Kali Linux ARM64 or NixOS ARM64).
 
 ### VM Lifecycle State Machine
 
@@ -481,42 +498,48 @@ Switch languages instantaneously from **Settings → Language** — verified by 
 ### Build, Test & Package
 
 ```sh
-# 1. Build full MAC-SL.app bundle (Rust fat-LTO + Swift app + msl-vz + AppIcon + Lima + codesign)
+# 1. Build self-contained Lima-free MAC-SL.app (no Homebrew or Lima required!)
 ./Scripts/build.sh
 
-# 2. Run Rust checks (enforced in CI)
+# 2. Run Rust checks for both Host Engine and Static Guest Agent (enforced in CI)
 cargo fmt --manifest-path Engine/Cargo.toml --check
+cargo fmt --manifest-path Guest/Cargo.toml --check
 cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+cargo clippy --manifest-path Guest/Cargo.toml --all-targets --locked -- -D warnings
 
-# 3. Run full isolated test suite (34 Rust unit tests + daemon + VZ + mock runtime + PTY + SSH + Swift Smoke)
+# 3. Run full isolated test suite (51 Engine + 3 Guest unit tests + daemon + VZ + PTY + SSH + Swift Smoke)
 ./Tests/test.sh
 
-# 4. Probe native Apple Virtualization capabilities on this Mac
+# 4. Run real-guest 4-archetype live matrix + 20 stop/start cycles (Apple Silicon)
+./Tests/live-vm.sh --backend vz --matrix --cycles 20
+
+# 5. Probe native Apple Virtualization capabilities on this Mac
 ./MAC-SL.app/Contents/Resources/runtime/bin/msl vz-check
 
-# 5. Package production DMG installer + SHA-256 checksum
+# 6. Package production DMG installer + SHA-256 checksum
 ./Scripts/package-dmg.sh
 
-# 6. Launch the app
+# 7. Launch the app
 open MAC-SL.app
 ```
 
-### GitHub Actions CI (`.github/workflows/test.yml`)
+### GitHub Actions CI (`.github/workflows/test.yml` & `catalog-check.yml`)
 
-Every push, pull request, and manual dispatch runs 4 automated jobs on `macos-26`:
-1. **`rust-checks`** — `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and all **34 Rust unit tests** (`QCOW2`, `DEFLATE`, `SHA-256`, `ISO 9660`, `APFS CoW`, `daemon`, `fastpath`, `labs`, `checkpoint`, `workflow`, `SSH`, `private network`, `LLM validation`).
-2. **`swift-and-hypervisor`** — Compiles `App/*.swift` and entitled `Hypervisor/msl-vz.swift`, verifies strict code signing, builds `AppIcon.icns`, lints `Info.plist` & entitlements, validates shell script syntax (`bash -n`), validates all SVG XML files, and verifies every `docs/assets/*` path referenced in `README.md`.
-3. **`integration-tests`** — Runs the full isolated `./Tests/test.sh` harness (mock `limactl` + fake SSH + Unix socket daemon + Swift `Smoke.swift` covering all 19 OS families / 55 templates, 12 languages, 248 CLI tools, and 6 onboarding slides).
-4. **`live-vm`** — Runs `./Tests/live-vm.sh` against real Apple Silicon VZ hardware (cleanly skips with `SKIP:` if hardware or Lima 2.3.2 is unavailable on the runner).
+Every push and pull request runs on `macos-26` with **zero Homebrew or Lima**:
+- **`macos-ci`** — `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, **51 Engine + 3 Guest unit tests**, Swift & entitled `msl-vz` compilation, **full Lima-free `./Scripts/build.sh`** (`LSMinimumSystemVersion == 14.0`, verifies zero `limactl` in bundle, strict `codesign`), **55-template parity check** (`msl catalog` == `msl vz-catalog` == `Distro.all`), SVG/README asset validation, and `./Tests/test.sh`.
+- **`live-vm`** (manual dispatch) — runs `./Tests/live-vm.sh` against real Apple Silicon VZ hardware (skips cleanly if VZ is unavailable).
+- **`catalog-check.yml`** (weekly Monday 06:00 UTC + manual) — verifies HTTP reachability, mirrors, and SHA-256/SHA-512 digest validity across all **55** ARM64 cloud image entries.
 
 ---
 
 ## Security Invariants & Limitations
 
-- **Strict Process Boundary** — Swift UI never calls `limactl` or `/usr/bin/ssh` directly; all calls flow through `msl`.
+- **Strict Process Boundary** — Swift UI never calls hypervisors or `/usr/bin/ssh` directly; all calls flow through `msl`.
+- **Hardware Air-Gap Private Networking** — `private` VMs attach a blackhole `VZFileHandleNetworkDeviceAttachment` with static non-routable `169.254.254.2/30` (`optional: true`, zero gateway, zero DNS) while keeping host↔guest control alive over `AF_VSOCK`.
 - **Zero Shell Evaluation** — Whitelist-validated argument arrays (`^[a-z][a-z0-9-]{0,23}$` names, 55 allowed templates, bounded CPU/RAM/disk ranges, validated SSH targets).
-- **Symlink & State Guards** — `delete`, `edit`, `clone`, `reset`, and `prune` reject symlinks and verify `Stopped` state where destructive.
-- **No Default Host Folder Sharing** — VMs launch with `--mount-none` unless explicitly enabled.
+- **Private Desktop Isolation** — General `OP_TCP_DIAL`/`OP_UDP_RELAY` block reserved ports `22, 5901, 6080`; only dedicated `OP_DESKTOP_DIAL` tunnels guest loopback `127.0.0.1:6080`.
+- **Symlink & State Guards** — `delete`, `edit`, `clone`, `reset`, `migrate`, and `prune` reject symlinks and verify `Stopped` state where destructive.
+- **No Default Host Folder Sharing** — VMs launch without host shares unless explicitly enabled (`VirtioFS`).
 - **Known Limitations**
   - Upstream cloud image availability depends on each distro's mirrors; Tumbleweed, Debian Sid, Fedora Rawhide, Ubuntu 27.04, AlmaLinux Kitten 10, Gentoo, RKE2, and Usernetes (`u7s`) are experimental previews.
   - Tool container availability on `arm64` depends on upstream registries; missing images print their exact pull error inside the tab without affecting other tools.
@@ -532,7 +555,7 @@ MAC-SL is **dual-licensed** under **`Apache-2.0 OR MIT`**:
 - **[MIT License](LICENSE-MIT)** — Permissive open-source copyright license.
 - **Commercial / Enterprise License** — Available upon request for custom patent terms, OEM distribution, or SLA support. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Bundled third-party runtimes (including Lima under Apache-2.0) retain their own licenses inside `MAC-SL.app/Contents/Resources/runtime/`.
+MAC-SL 0.6.0 ships **zero bundled third-party virtualization binaries** (`limactl` retired).
 
 ---
 

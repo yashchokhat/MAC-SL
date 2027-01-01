@@ -215,6 +215,11 @@ pub fn build_cidata_iso_with_options(
     let init_sys = entry
         .map(|e| e.init_system)
         .unwrap_or(crate::catalog::InitSystem::Systemd);
+    let user_shell = if init_sys == crate::catalog::InitSystem::OpenRc {
+        "/bin/sh"
+    } else {
+        "/bin/bash"
+    };
     let mut user_data = format!(
         concat!(
             "#cloud-config\n",
@@ -229,11 +234,12 @@ pub fn build_cidata_iso_with_options(
             "  - name: macsl\n",
             "    sudo: ALL=(ALL) NOPASSWD:ALL\n",
             "    groups: [sudo, wheel]\n",
-            "    shell: /bin/bash\n",
+            "    shell: {shell}\n",
             "    lock_passwd: false\n",
             "    plain_text_passwd: macsl\n",
         ),
         host = hostname,
+        shell = user_shell,
     );
     if let Some(ref pubkey) = opts.ssh_public_key {
         let clean = pubkey.trim();
@@ -272,10 +278,12 @@ pub fn build_cidata_iso_with_options(
             "        if [ -f /run/macsl-runtime/msl-guest ]; then\n",
             "          cp /run/macsl-runtime/msl-guest /usr/local/bin/msl-guest\n",
             "          chmod 755 /usr/local/bin/msl-guest\n",
+            "          restorecon /usr/local/bin/msl-guest 2>/dev/null || chcon -t bin_t /usr/local/bin/msl-guest 2>/dev/null || true\n",
             "        fi\n",
             "        umount /run/macsl-runtime 2>/dev/null || true\n",
             "      fi\n",
             "      [ -x /usr/local/bin/msl-guest ] || exit 0\n",
+            "      modprobe vmw_vsock_virtio_transport 2>/dev/null || modprobe virtio_vsock 2>/dev/null || true\n",
             "      if command -v systemctl >/dev/null 2>&1; then\n",
             "        cat > /etc/systemd/system/macsl-guest.service <<'UNIT'\n",
             "      [Unit]\n",
@@ -299,7 +307,7 @@ pub fn build_cidata_iso_with_options(
             "      INIT\n",
             "        chmod 755 /etc/init.d/macsl-guest\n",
             "        rc-update add macsl-guest default 2>/dev/null || true\n",
-            "        rc-service macsl-guest restart 2>/dev/null || true\n",
+            "        rc-service macsl-guest restart 2>/dev/null || rc-service macsl-guest start 2>/dev/null || (nohup /usr/local/bin/msl-guest >/var/log/macsl-guest.log 2>&1 &)\n",
             "      fi\n",
         ));
     }
@@ -800,7 +808,6 @@ pub fn ensure_golden_base_raw(image_path: &Path, base_raw_path: &Path) -> Result
 
 /// Clones a pre-unpacked golden `base.raw` into `vz_root/<name>/disk.raw` via APFS CoW
 /// (`clonefile(2)`) and grows it sparsely to the VM's configured `diskGiB`.
-#[cfg(test)]
 pub fn provision_vm_from_golden(
     vz_root: &Path,
     name: &str,
@@ -1078,6 +1085,7 @@ pub fn attach_console(socket_path: &Path) -> Result<(), String> {
 }
 
 /// Launches the bundled `msl-vz` Apple Virtualization.framework runner binary.
+/// Runs `msl-vz run <vm-dir>` in the foreground (used by `msl vz-run`).
 pub fn spawn_vz_runner(runner_bin: &Path, vm_dir: &Path) -> Result<(), String> {
     if !runner_bin.is_file() {
         return Err("Native VZ hypervisor binary (msl-vz) is missing. Rebuild MAC-SL.".into());
@@ -1089,6 +1097,63 @@ pub fn spawn_vz_runner(runner_bin: &Path, vm_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to start msl-vz: {e}"))?;
     if !status.success() {
         return Err("Native VZ hypervisor exited with an error.".into());
+    }
+    Ok(())
+}
+
+/// Spawns `msl-vz run <vm-dir>` detached in its own session with logs redirected to `vz.log`,
+/// returning once `vz.pid` is recorded (or failing fast if the hypervisor exits on startup).
+pub fn spawn_vz_detached(runner_bin: &Path, vm_dir: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    if !runner_bin.is_file() {
+        return Err("Native VZ hypervisor binary (msl-vz) is missing. Rebuild MAC-SL.".into());
+    }
+    let pid_file = vm_dir.join("vz.pid");
+    if let Ok(pid_text) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = pid_text.trim().parse::<i32>() {
+            if crate::fastpath::pid_alive(pid) {
+                return Ok(());
+            }
+        }
+    }
+    let log_path = vm_dir.join("vz.log");
+    let log_out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("Cannot open {}: {e}", log_path.display()))?;
+    let log_err = log_out.try_clone().map_err(|e| e.to_string())?;
+
+    let mut child = Command::new(runner_bin)
+        .arg("run")
+        .arg(vm_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err))
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn msl-vz: {e}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let tail = fs::read_to_string(&log_path).unwrap_or_default();
+            let msg = tail.lines().last().unwrap_or("unknown error");
+            return Err(format!(
+                "Native VZ hypervisor exited during startup ({status}): {msg}"
+            ));
+        }
+        if let Ok(pid_text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<i32>() {
+                if crate::fastpath::pid_alive(pid) {
+                    return Ok(());
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
     }
     Ok(())
 }
@@ -1132,7 +1197,7 @@ mod tests {
         let dck = std::env::temp_dir().join(format!("macsl-iso-dck-{}.iso", std::process::id()));
         build_cidata_iso_for_template("dck-vz", "docker", false, &dck).unwrap();
         let dck_text = String::from_utf8_lossy(&fs::read(&dck).unwrap()).into_owned();
-        assert!(dck_text.contains("get.docker.com"));
+        assert!(dck_text.contains("  - [sh, -c, \"command -v docker"));
         let _ = fs::remove_file(&dck);
     }
 

@@ -103,19 +103,19 @@ struct Tour: View {
   static let pages = [
     (
       "Overview", "Linux on your Mac",
-      "Spin up native ARM64 Linux environments with a full GUI + CLI desktop or fast terminal — no Docker Desktop or complex setup."
+      "Boot native ARM64 Linux in ~3.8s with zero Lima or Homebrew — pure Rust, Apple Virtualization.framework, and vsock."
     ),
     (
       "Comparison", "MAC-SL vs WSL 2",
-      "Built specifically for Apple Silicon with full per-machine isolation, editable hardware limits, and native macOS ergonomics."
+      "Built for Apple Silicon with per-VM isolation, ~19 MiB hypervisor RSS, editable hardware limits, and native macOS ergonomics."
     ),
     (
-      "Under the hood", "Powered by Rust & Apple Silicon",
-      "A zero-dependency Rust engine guards every operation while Apple’s Virtualization.framework runs ARM64 Linux at near-native speed."
+      "Under the hood", "100% Native Rust + Apple VZ",
+      "Zero-dependency Rust engine (msl), entitled VZ runner (msl-vz), and static 490 KB ARM64 guest agent (msl-guest) over AF_VSOCK."
     ),
     (
       "Workspace", "One tab per task",
-      "Control local Linux VMs, tune resources on demand, and open remote SSH servers side by side in a single dark workspace."
+      "Control local VMs, instant APFS checkpoints, private desktops, DevOps/CyberSec/AI labs, and remote SSH in one dark workspace."
     ),
     (
       "Coming later", "Agentic AI",
@@ -245,17 +245,17 @@ struct Tour: View {
     case 0:
       VStack(alignment: .leading, spacing: 11 * s) {
         HStack(spacing: 11 * s) {
-          stat("\(Distro.families.count)", "OS Families", s)
+          stat("~3.8s", "Cached Boot", s)
+          stat("~3 ms", "Warm Exec", s)
           stat("\(Distro.all.count)", "ARM64 Images", s)
-          stat("Apple VZ", "Hypervisor", s)
         }.fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 11 * s) {
           featureTile(
-            "bolt.fill", "Native ARM64 speed",
-            "Hardware-accelerated Linux with optional Rosetta x86_64 and nested KVM.", s)
+            "bolt.fill", "Lima-free Native VZ",
+            "Boots directly on Apple Virtualization.framework with static msl-guest over AF_VSOCK.", s)
           featureTile(
-            "internaldrive", "Persistent local disks",
-            "Files, packages, and settings persist across reboots with editable CPU, RAM & disk.", s)
+            "internaldrive", "Instant APFS CoW",
+            "Zero-copy clonefile(2) provisioning and ~7 ms checkpoints with editable CPU, RAM & disk.", s)
         }.fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 7 * s) {
           ForEach(["Ubuntu", "Debian", "Fedora", "Arch", "Gentoo", "Podman", "K8s"], id: \.self) {
@@ -289,9 +289,10 @@ struct Tour: View {
           }
           Divider().gridCellUnsizedAxes(.horizontal)
           compareRow("VM Isolation", "Dedicated VM per OS", "Single shared VM", s)
-          compareRow("Hypervisor", "Apple Virtualization", "Windows Hyper-V", s)
+          compareRow("Hypervisor", "Native Apple VZ (msl-vz)", "Windows Hyper-V", s)
+          compareRow("Guest Control", "AF_VSOCK (~3 ms p95)", "Hyper-V / NAT", s)
           compareRow("Resources", "Editable per machine", "Global .wslconfig", s)
-          compareRow("Linux Catalog", "\(Distro.all.count) ARM64 templates", "Store packages", s)
+          compareRow("Linux Catalog", "\(Distro.all.count) ARM64 + Custom", "Store packages", s)
           compareRow("Desktop GUI", "XFCE4 / GNOME / KDE + Detach", "WSLg", s)
           compareRow("Terminal & SSH", "Built-in tabs + OpenSSH", "External client", s)
         }
@@ -314,17 +315,17 @@ struct Tour: View {
     case 2:
       VStack(spacing: 11 * s) {
         specRow(
-          "shield.checkered", "Isolated Linux Workspaces",
-          "Dedicated per-VM disks, private SSH-tunneled desktops, local checkpoints, and scoped DevOps labs.",
+          "shield.checkered", "Hardware Air-Gap & Private Desktops",
+          "Blackholed private networking, loopback-only vsock desktops, APFS CoW checkpoints, and scoped DevOps labs.",
           "ISOLATION", s)
         specRow(
-          "gearshape.2", "Zero-Dependency Rust Engine (msl)",
-          "<1 ms fast-path, XNU telemetry, 4-way parallel SHA-256 downloads, and strict security validation.",
+          "gearshape.2", "Zero-Dependency Rust (msl + msl-guest)",
+          "Pure std Rust control engine, QCOW2 unpacker, ISO 9660 generator, SHA-256/512 fetcher & 490 KB musl guest agent.",
           "RUST CORE", s)
         specRow(
-          "cpu", "Apple Silicon Virtualization",
-          "Hardware-accelerated ARM64 Linux via Apple’s Virtualization.framework with Rosetta x86_64 and nested KVM.",
-          "HYPERVISOR", s)
+          "cpu", "Native Apple VZ Runner (msl-vz)",
+          "~19 MiB hypervisor RSS, VirtioFS shares, live VPN/DNS proxy, Rosetta x86_64, nested KVM & non-destructive msl migrate.",
+          "APPLE VZ", s)
       }
 
     case 3:

@@ -511,7 +511,7 @@ pub fn fetch_native_image(
 
     let image_path = entry_dir.join("image.qcow2");
     if image_path.is_file() {
-        if sha256::verify_digest(&image_path, entry.digest).is_ok() {
+        if entry.digest.is_empty() || sha256::verify_digest(&image_path, entry.digest).is_ok() {
             println!("CACHE_HIT\t{}", entry.primary.url);
             return Ok(image_path);
         }

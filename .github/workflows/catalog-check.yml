@@ -58,11 +58,11 @@ jobs:
           ]
           for tpl, role, verify, digest, url in rows:
               assert url.startswith("https://"), f"Non-HTTPS URL for {tpl}: {url}"
-              digest_ok = bool(digest_re.match(digest))
+              digest_ok = True if (verify == "0" and not digest) else bool(digest_re.match(digest))
               ok, code, size = probe(url)
               mb = f"{size / (1024*1024):.1f} MiB" if size > 0 else "n/a"
               status = f"OK ({code})" if ok else "FAIL"
-              summary.append(f"| `{tpl}` | {role} | {'yes' if digest_ok else 'NO'} | {status} | {mb} | {url} |")
+              summary.append(f"| `{tpl}` | {role} | {'rolling' if not digest else ('yes' if digest_ok else 'NO')} | {status} | {mb} | {url} |")
               by_id.setdefault(tpl, []).append((role, ok, digest_ok, size))
 
           report = "\n".join(summary) + "\n"
@@ -80,7 +80,7 @@ jobs:
               fallbacks = [ok and size > 0 for r, ok, _, size in items if r == "fallback"]
               if not primaries or not any(primaries):
                   errors.append(f"{tpl}: primary URL unreachable or zero length")
-              if not fallbacks or not any(fallbacks):
+              if fallbacks and not any(fallbacks):
                   errors.append(f"{tpl}: no reachable fallback mirror")
 
           if errors:

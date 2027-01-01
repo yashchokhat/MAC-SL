@@ -1,143 +1,75 @@
-# MAC-SL — Comprehensive AI Context & Architecture Reference
+# MAC-SL architecture and runtime reference
 
-This document captures the full architecture, data flows, state machines, protocols, and implementation details of **MAC-SL** so an AI assistant can understand the entire codebase immediately without re-reading every file.
+MAC-SL 0.6.0 (build 6, `com.yashchokhat.macsl`) manages ARM64 Linux environments on Apple Silicon using a **self-contained, Lima-free native Rust + Apple `Virtualization.framework` stack** (`msl` + `msl-vz` + static ARM64 Linux `msl-guest`). See [AGENTS.md](AGENTS.md) for contributor rules and commands. For an exact CLI grammar, consult `USAGE` and the dispatch branches in [main.rs](Engine/src/main.rs).
 
----
+## Execution paths
 
-## 1. High-Level Architecture
+| Entry point | What runs |
+|---|---|
+| SwiftUI workspace | `App/WorkspaceView.swift` owns the app entry point and navigation. `App/Model.swift` owns shared state and dispatches processes through the bundled `runtime/bin/msl` off Swift's cooperative pool (`DispatchQueue.global`). |
+| Native VM engine (default) | `Engine/src/backend.rs` routes lifecycle, disk, exec, and shell ops through `VzBackend` → `Engine/src/vz.rs` + entitled `runtime/bin/msl-vz` (`Hypervisor/msl-vz.swift`). |
+| Guest control plane | Static 490 KB `std`-only ARM64 Linux `msl-guest` (`Guest/src/main.rs`) listens on `AF_VSOCK` port `5000`, bridged by `msl-vz` to `~/.mac-sl/vz/<name>/agent.sock` for sub-ms ping, ~3 ms `exec`, unlimited concurrent PTYs, dual-stack TCP/UDP port forwarding, and dedicated `OP_DESKTOP_DIAL` (`127.0.0.1:6080`). Automatic SSH fallback remains available via `MACSL_DISABLE_GUEST_AGENT=1`. |
+| Legacy Lima compatibility | `LimaBackend` remains readable for existing `~/.mac-sl/vms/<name>/` machines (external `limactl` if installed). `limactl` is **no longer bundled** in `MAC-SL.app`. Users migrate non-destructively via `msl migrate <name>`. |
+| Optional daemon | `Engine/src/daemon.rs` serves `msl query` over `~/.mac-sl/msl.sock` with duplicate-start coalescing and sanitized diagnostics. |
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  MAC-SL.app (SwiftUI + AppKit, arm64-apple-macosx14.0)             │
-│  ┌──────────────┐  ┌────────────────┐  ┌─────────────────────────┐ │
-│  │ Workspace    │  │ Session / PTY  │  │ Download Tracker        │ │
-│  │ (Model.swift)│  │ (Terminal.swift│  │ (Activity.swift)        │ │
-│  └──────┬───────┘  └───────┬────────┘  └────────────┬────────────┘ │
-└─────────┼──────────────────┼────────────────────────┼──────────────┘
-          │ Process (Pipe)   │ openpty() + Process    │ reads lima.yaml &
-          ▼                  ▼                        │ ~/Library/Caches/lima
-┌──────────────────────────────────────────────┐      │ + HTTP HEAD/Range
-│  msl (Rust binary, Engine/src/main.rs)       │      │
-│  - Validates names, distros, resources, SSH  │      │
-│  - Manages ~/.mac-sl/<name>.spec             │      │
-│  - Spawns setsid + TIOCSCTTY for tty/ssh     │      │
-└──────────────┬──────────────────┬────────────┘      │
-               │                  │                   │
-               ▼                  ▼                   ▼
-   ┌────────────────────┐  ┌─────────────┐  ┌─────────────────────┐
-   │ Bundled limactl    │  │ /usr/bin/ssh│  │ ~/.mac-sl/vms/      │
-   │ (Apple VZ, aarch64)│  │ (OpenSSH)   │  │ ~/Library/Caches/   │
-   └────────────────────┘  └─────────────┘  └─────────────────────┘
-```
+## Storage and wire formats
 
-### Key Design Decisions
-- **No Xcode project / No SwiftPM / No Rust crates**: Fast, deterministic, offline builds via `Scripts/build.sh`.
-- **Self-contained app bundle**: `MAC-SL.app/Contents/Resources/runtime/` embeds `bin/msl`, `bin/limactl`, `share/lima/templates/`, `share/lima/lima-guestagent.Linux-aarch64.gz`, `LICENSE`, and `NOTICE`.
-- **Strict isolation**: VMs run with `--vm-type=vz --arch=aarch64 --mount-none --containerd=none` (no host home folder sharing).
-- **Single-operation serialization**: `Workspace.busy` ensures only one VM lifecycle operation (`create`, `start`, `stop`, `restart`, `delete`) runs at a time, while existing terminal tabs remain usable when minimized to the sidebar.
+Paths below are relative to `~/.mac-sl/` unless otherwise indicated.
 
----
+| Path | Contents |
+|---|---|
+| `<name>.spec` | One tab-separated machine configuration row (14 legacy fields + optional 15th backend field `vz` \| `lima`) |
+| `engine.conf` | Optional default engine override (`vz` default since 0.6.0, or `lima`) |
+| `vz/<name>/` | Native VZ VM: `config.json`, `mac-address`, `id_ed25519(.pub)`, `seed.iso`, `disk.raw`, `efi-vars.fd`, `ssh.config`, `agent.sock`, `console.sock`, `vz.pid`, `vz.log`, `runtime/msl-guest` |
+| `cache/images/<key>/` | Native ARM64 cloud image cache (`image.qcow2`, `base.raw` golden APFS CoW source, `url.txt`, `digest.txt`) |
+| `templates/<id>.json` | Optional user-supplied custom ARM64 `.qcow2`/`.img` template definitions (e.g., Kali ARM64, NixOS ARM64) |
+| `vms/<name>/` | Legacy Lima VM directory (kept untouched by `msl migrate`, with `lima.spec.bak`) |
+| `default`, `<name>.project`, `<name>.ports` | Default machine, project sharing settings and guest-to-host port mappings |
+| `<name>.state`, `<name>.lock`, `msl.sock` | Lifecycle state, coordination and local daemon endpoint |
+| `checkpoints/<name>/<id>/` | Local stopped-machine recovery data (instant APFS `clonefile(2)` for Native VZ) |
 
-## 2. Rust Engine (`Engine/src/main.rs`)
+The spec writer emits these fields in order (spaces represent tabs):
 
-Binary name: `msl` (`MAC-SL.app/Contents/Resources/runtime/bin/msl`).
-
-### CLI Interface
-```
-msl catalog
-msl list
-msl create NAME TEMPLATE CPUS RAM_GIB DISK_GIB
-msl start NAME
-msl stop NAME
-msl delete NAME --confirm NAME
-msl shell NAME [COMMAND ...]
-msl tty NAME [COMMAND ...]        # internal: same as shell, but calls setsid() + ioctl(TIOCSCTTY)
-msl ssh HOST USER PORT            # internal: spawns /usr/bin/ssh inside new terminal session
+```text
+template cpu ramGiB diskGiB rosetta nested mount shell sshPort dns gui guiPort desktop network [backend]
 ```
 
-### Validation & Security Rules
-- **Machine `NAME`**: 1–24 chars, starts with `[a-z]`, contains only `[a-z0-9-]`.
-- **`TEMPLATE`**: Must be in `DISTROS` (18 entries):
-  `ubuntu-24.04`, `debian-13`, `fedora-45`, `alpine-3.25`, `rocky-9`, `almalinux-9`, `opensuse-leap-16`, `centos-stream-10`, `ubuntu-26.04`, `oraclelinux-9`, `debian-12`, `ubuntu-22.04`, `fedora-44`, `rocky-10`, `almalinux-10`, `oraclelinux-10`, `ubuntu-26.10`, `experimental/opensuse-tumbleweed`.
-- **Resources**: `CPUS` in `1..=32`, `RAM_GIB` in `1..=64`, `DISK_GIB` in `8..=512`.
-- **`limactl` environment**: `LIMA_HOME=~/.mac-sl/vms`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, removes `LIMA_TEMPLATES_PATH` and `SSH`, cwd `~/.mac-sl` (created with mode `0o700`).
-- **List output format**: `<name>\t<status>\t<template>\t<cpu>\t<ram>\t<disk>` (joins `limactl list` with `~/.mac-sl/<name>.spec`; ignores unknown/unmanaged VMs).
-- **Create atomicity**: Reserves `~/.mac-sl/<name>.spec` with `create_new(true)`. If `lima.yaml` is not created by `limactl`, deletes the `.spec` file.
-- **Delete safety**: Requires `--confirm <name>`, rejects symlinks on `.spec` or VM directory, verifies `limactl list <name>` outputs `<name>\tStopped`, runs `limactl delete -y <name>`, verifies directory is gone, then removes `.spec`.
-- **PTY Session (`terminal()`)**: Uses `pre_exec` to call `setsid()` and `ioctl(0, 0x20007461 /* TIOCSCTTY */, 0)` so child processes have a controlling terminal.
-- **SSH (`ssh_command()`)**: Validates DNS hostname or `IpAddr`, username (`<=64`, not starting with `-`, `[A-Za-z0-9._-]`), port (`1..=65535`). Invokes `/usr/bin/ssh` directly with `-o StrictHostKeyChecking=ask -o ConnectTimeout=15 -o ForwardAgent=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -p <port> [-l <user>] -- <host>`.
+`msl list` prepends `name` and `status`. Swift `Machine.init` requires the first six list columns and a known template. Missing trailing fields default to disabled flags, no mount, default shell, zero ports, automatic DNS, XFCE, internet access, and `lima` (for pre-0.6.0 14-field specs). New machines created in 0.6.0 append `\tvz`.
 
----
+```text
+msl create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]]
+msl edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]
+msl migrate NAME
+msl engine-get | engine-set vz|lima
+```
 
-## 3. Swift Desktop Application (`App/`)
+Flags use `0` or `1`. Mount accepts `none`, `ro` or `rw` (VirtioFS shares in Native VZ). Shell choices are `default`, `/bin/bash`, `/bin/zsh` and `/bin/sh`. Network choices are `internet` (NAT + persistent MAC + live `SCDynamicStore` DNS proxy synthesizing `host.docker.internal` & `host.macsl.internal`) and `private` (hardware blackhole `VZFileHandleNetworkDeviceAttachment` with static non-routable link-local `169.254.254.2/30`, zero gateway, zero DNS, `optional: true`).
 
-### State Management (`App/Model.swift`)
-- **`Distro`**: 18 releases grouped into 9 `families` (Ubuntu, Debian, Fedora, Alpine, Rocky Linux, AlmaLinux, openSUSE, CentOS, Oracle Linux). Versions per family are sorted descending via `localizedStandardCompare`.
-- **`Machine`**: Parsed from TSV rows returned by `msl list` (`id`, `status`, `distro`, `cpu`, `ram`, `disk`, `running`).
-- **`Engine.run(_:onLine:)`**: Runs `msl` in a detached task, streams stdout+stderr line-by-line (splitting on `\n` or `\r`), caps buffered log at 32 KB, and throws an `NSError` with the last 4 lines on non-zero exit.
-- **`Workspace` (`@MainActor ObservableObject`)**:
-  - `machines: [Machine]`, `selected: String?` (VM name or `"ssh:<label>"` for remote tabs)
-  - `tabs: [Session]`, `current: UUID?`
-  - `busy: Activity?`, `minimized: Bool`
-  - Sheets/modals: `dialog: Confirmation?`, `sshSheet`, `settings`, `benchmark`, `showTour` (persisted via `UserDefaults` key `"tour4Finished"`), `error: String?`, `notice: String?` (auto-dismissed after 3s)
-  - **Lifecycle (`perform`)**: Builds ordered `Activity.Phase` stages dynamically (`[.configure, .stop, .delete, .image, .boot, .shell, .refresh]`), starts a concurrent `observeDownload` task when `.image` is present, tracks `msl` output lines into `Activity.received(_:)`, refreshes machine list, and opens a shell tab on successful boot.
+## Rust Engine Modules (`Engine/src/` & `Guest/src/`)
 
-### Terminal Emulator (`App/Terminal.swift`)
-- **`Console`**: Pure-Swift VT100/ANSI screen buffer (default 80x24, scrollback capped at 1,200 lines, alternate screen buffer via CSI `?47`/`?1047`/`?1049`).
-  - Handles UTF-8 multi-byte boundaries across reads (`bytes` buffer).
-  - Supports CSI cursor movement (`A/B/C/D/G/d/H/f`), erase (`J/K`), insert/delete chars/lines (`P/@/X/L/M`), save/restore cursor (`s/u`, `ESC 7/8`), cursor visibility (`?25h/l`), SGR colors (8-color, bright, 256-color mapped mod 8, bold, reset), OSC/DCS skip (`]`/`P`).
-- **`Session` (`@MainActor ObservableObject`)**:
-  - Spawns `msl tty <machine>` or `msl ssh <host> <user> <port>` attached to a real `openpty()` pair with `TERM=xterm`.
-  - Coalesces redraws (`dirty` flag + 30ms delay incrementing `revision`) to avoid flooding SwiftUI during heavy output.
-  - Serializes PTY writes on a dedicated `DispatchQueue("macsl.pty.write")`.
-  - Sends `ioctl(TIOCSWINSZ)` on view resize (clamped to `20..500` cols × `4..180` rows).
-- **`KeyboardView` (`NSTextView`) & `ConsoleView` (`NSViewRepresentable`)**:
-  - Intercepts `keyDown` for arrows, backspace, delete, Home/End, PageUp/PageDown, Enter, Esc, Tab, and Cmd+V paste.
-  - Renders history + screen + neon block cursor into `NSAttributedString`.
+- `main.rs` — strict CLI validator, 55-template `DISTROS`/`CATALOG_OUTPUT`, dispatch boundary.
+- `backend.rs` — unified `VmBackend` trait (`VzBackend`, `LimaBackend`), `default_backend_kind`.
+- `catalog.rs` — all 55 ARM64 templates in exact `DISTROS` order, fallback mirrors, SHA-256/SHA-512 digests, `InitSystem` (`Systemd` / `OpenRc`), `CustomImageEntry` JSON loader.
+- `fastpath.rs` & `sha256.rs` — 4-way parallel + resumable `curl -C -` downloader, pure-Rust FIPS 180-4 SHA-256 & SHA-512, PID checks, XNU telemetry.
+- `qcow2.rs` — pure-Rust QCOW2 v2/v3 unpacker with RFC 1951 DEFLATE decompression.
+- `vz.rs` — NoCloud ISO 9660 `cidata` generator, SELinux/OpenRC/systemd `msl-guest` installer, VirtioFS mount config, persistent MAC, APFS `clonefile(2)` golden base pooling, `spawn_vz_detached`.
+- `guest_client.rs` — framed `AF_VSOCK` client (`ping`, `exec`, `pty_shell`, `list_ports`, `run_vsock_desktop_tunnel`, SSH fallback).
+- `checkpoint.rs` — instant APFS `clonefile(2)` checkpoints with identity regeneration & port remapping on restore.
+- `migrate.rs` — non-destructive Lima → Native VZ migrator with verification boot & rollback.
+- `daemon.rs`, `labs.rs`, `workflow.rs` — lifecycle state machine, DevOps/K3s lab presets, `macsl` CLI/VS Code SSH config helpers.
+- `Guest/src/main.rs` — 100% `std`-only static ARM64 Linux `msl-guest` (490 KB stripped musl ELF, `SIGPIPE`-ignored, proper `SHUT_WR` half-close on TCP/desktop tunnels).
 
-### Activity & Download Tracking (`App/Activity.swift`)
-- **`Download.sample(_:home:since:)`**: Reads `~/.mac-sl/vms/<name>/lima.yaml` and scans `~/Library/Caches/lima/download/by-url-sha256/*/data.part` whose `url` file matches an HTTPS URL in `lima.yaml`.
-- **`Download.contentLength(_:)`**: Probes total image size via HTTP `HEAD` (`Accept-Encoding: identity`), falling back to `GET` with `Range: bytes=0-0` and parsing `Content-Range: bytes 0-0/<total>`.
-- **`Workspace.observeDownload`**: Polls every 750ms, computes exponential moving average download speed (`0.35 * rate + 0.65 * oldRate`), updates ETA, sidebar badge, and `NSApp.dockTile.badgeLabel`.
-- **`Activity.received(_:)`**: Parses `limactl` log keywords (`"starting vz"`, `"starting host agent"`, `"ssh local port"` → `.boot`; `"ssh is ready"`, `"ready. run"` → `.shell`).
+## Hypervisor Helper (`Hypervisor/msl-vz.swift`)
 
-### SSH Support (`App/SSH.swift`)
-- **`SSHDestination`**: Parses `user@host`, `host`, IPv4, IPv6, `[::1]`, `user@[::1]`, and port `1..=65535` (mirroring Rust's validation).
-- **`SSHSheet`**: Modal form (`⇧⌘S`) with live validation.
-- **`RemoteShell`**: Tab header with destination label, "New tab", "Disconnect"/"Close", and `TerminalPane`.
+- Entitled `com.apple.security.virtualization` Swift helper (`msl-vz check | dns-check | run <vm-dir>`).
+- Ignores `SIGPIPE` on startup so abrupt client disconnects never tear down the VM.
+- Features `AgentVsockBridge` (`agent.sock` ↔ vsock `5000`), `VsockPortForwarder` (dual-stack `127.0.0.1` + `[::1]` TCP & `127.0.0.1` UDP, blocking reserved ports `22, 5901, 6080`), `HostDNSMonitor` (`SCDynamicStore`) + `HostDNSProxy` (UDP + vsock `5353`), `GuestLeaseWatcher` (selects newest `/var/db/dhcpd_leases` entry, preferring named Linux leases over unnamed UEFI leases), VirtioFS shares, blackhole air-gap networking, `SIGUSR1` pause/resume (`state.vzm`), `SIGUSR2` balloon reclaim, and `SIGTERM` graceful ACPI stop.
 
-### Views & UI (`App/WorkspaceView.swift`, `App/Panels.swift`, `App/Design.swift`, `App/Tour.swift`, `App/Scenes.swift`, `App/Benchmark.swift`)
-- **Theme (`Design.swift`)**: Dark-only UI (`Color.black` background, `Color.neon = #27A9FF`, `Color.muted = white 65%`, `.glass()` continuous rounded rects, macOS 26 `.glassEffect` with `.ultraThinMaterial` fallback via `navigationGlass`).
-- **Keyboard Shortcuts**:
-  - `⌘N` New machine, `⇧⌘S` Connect SSH, `⌘R` Refresh machines
-  - `⌘T` New terminal tab (in active VM or SSH host), `⇧⌘W` Close active shell, `⌘1`–`⌘9` Switch tabs
-  - `⌘,` Settings
-- **Settings (`Preferences`)**: Persisted via `@AppStorage`: `terminalFont` (11–22 pt, default 14), `defaultProfile` (`Light` 1/1/16, `Balanced` 2/2/24, `Developer` 4/4/48), `showStatus` (bool, default true).
-- **Onboarding Tour (`Tour.swift`, `Scenes.swift`)**: 6 responsive slides (`TourLayout`), slide 4 embeds interactive `EngineWalkthrough` (4 steps, auto-advances every 2.2s unless paused or Reduce Motion is enabled).
-- **Benchmark (`Benchmark.swift`)**: Runs 24 batches × 8 = 192 invocations of `msl catalog`, displaying live `SpeedDial` (calls/s), median & p95 latency (ms), peak speed, and bar history.
+## Build, packaging & CI
 
----
-
-## 4. Build, Packaging & Testing
-
-### Build Pipeline (`Scripts/build.sh`)
-1. Locates Lima 2.3.2 from `.build/vendor`, `LIMA_PREFIX`, `/opt/homebrew/opt/lima`, or verified Homebrew bottle (`~/Library/Caches/Homebrew/lima--2.3.2`).
-2. `cargo build --offline --release --manifest-path Engine/Cargo.toml`
-3. Compiles and runs `Scripts/Icon.swift` → `.build/AppIcon.icns` (composites `App/Assets/Stack.png` onto a rounded dark gradient icon).
-4. Copies assets, `Info.plist` (updates `LSMinimumSystemVersion` from `otool -l limactl` `minos` if ≥ 14), `msl`, `limactl`, `LICENSE`, `NOTICE`, `templates`, and `lima-guestagent.Linux-aarch64.gz`.
-5. Verifies every ID from `msl catalog` has a corresponding `.yaml` template.
-6. Compiles `App/*.swift` with `swiftc -target arm64-apple-macosx14.0 -swift-version 5 -O -whole-module-optimization`.
-7. Ad-hoc signs (`codesign --force --sign -`) and verifies (`codesign --verify --strict`).
-
-### Test Suite (`Tests/test.sh` + `Tests/Smoke.swift`)
-- Runs `cargo test --offline` (tests name validation, SSH argument construction, offline `ssh -G` parsing, and Lima config args).
-- Creates an isolated temp `HOME` with a mock `limactl` script and a mock `msl` SSH wrapper.
-- Tests CLI duplicate creation, delete confirmation/running/blocked/path-traversal rejections, and name reuse after deletion.
-- Compiles and runs `Tests/Smoke.swift`, which verifies:
-  - Distro family/version grouping & exact catalog parity with `msl catalog`
-  - Benchmark math & live `BenchSample.collect()`
-  - `Download.rangeTotal`, `Download.sample`, `Activity` phase transitions
-  - `TourLayout`, `Tour.pages`, `EngineWalkthrough`, PNG headers for `Slide1..5`
-  - `SSHDestination` parsing & rejection cases
-  - `Console` ANSI colors, alt screen, UTF-8 streaming, scrollback cap
-  - Full `Workspace` flow with 2 real PTYs (tab isolation, SSH tab, focus/close, stop, reload, start, restart, delete confirmation).
+- `Scripts/build.sh` builds `Engine` (fat LTO), `Scripts/Icon.swift`, `App/*.swift` (WMO), `Hypervisor/msl-vz.swift`, and `Guest` (`aarch64-unknown-linux-musl` via bundled `rust-lld`). It produces a self-contained **Lima-free** `MAC-SL.app` targeting **macOS 14.0+**, verifies 55-template parity, signs `msl-vz` with `App/MAC-SL.entitlements`, signs `MAC-SL.app`, and runs `codesign --verify --deep --strict`.
+- `Scripts/package-dmg.sh` builds and verifies `dist/MAC-SL-0.6.0-arm64.dmg` + `.sha256`.
+- `Tests/test.sh` runs all Rust unit tests, native VZ checks, daemon queries, mocked legacy Lima lifecycle checks (`MACSL_BACKEND=lima`), and `Tests/Smoke.swift`.
+- `Tests/live-vm.sh --backend vz --matrix --cycles 20` validates 4 real distro archetypes (`debian-13`, `alpine-3.25`, `fedora-45`, `docker`), 20 stop/start cycles, warm exec latency, `msl-vz` RSS, and forced-failure disk integrity.
+- `.github/workflows/test.yml` builds & tests on `macos-26` (zero Homebrew/Lima), verifies `LSMinimumSystemVersion == 14.0` and zero `limactl` inside `MAC-SL.app`, and verifies 55-template parity across `msl catalog`, `msl vz-catalog`, and `App/Model.swift`.
+- `.github/workflows/catalog-check.yml` checks all 55 ARM64 cloud image URLs & mirrors weekly.
