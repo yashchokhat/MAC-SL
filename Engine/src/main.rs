@@ -1721,14 +1721,81 @@ fi
                     .map_err(|e| e.to_string())?;
                 }
                 let mut mounts = Vec::new();
-                if kind == backend::BackendKind::Vz && (extra.mount == "ro" || extra.mount == "rw")
-                {
-                    mounts.push(vz::VzMount {
-                        tag: "home".into(),
-                        host_path: user_home.clone(),
-                        guest_path: user_home,
-                        read_only: extra.mount == "ro",
-                    });
+                let mut vz_extras = vz::VzCreateExtras::default();
+                let mut initial_ports = Vec::<u16>::new();
+                if kind == backend::BackendKind::Vz {
+                    if extra.mount == "ro" || extra.mount == "rw" {
+                        let custom_mount = env::var("MACSL_VZ_MOUNT_PATH")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let (tag, host_path, guest_path) = if let Some(mp) = custom_mount {
+                            ("project".into(), mp, "/mnt/project".into())
+                        } else {
+                            ("home".into(), user_home.clone(), user_home.clone())
+                        };
+                        mounts.push(vz::VzMount {
+                            tag,
+                            host_path,
+                            guest_path,
+                            read_only: extra.mount == "ro",
+                        });
+                    }
+                    if let Ok(mac) = env::var("MACSL_VZ_MAC") {
+                        let m = mac.trim();
+                        if !m.is_empty() {
+                            vz_extras.custom_mac = Some(vz::validate_mac_address(m)?);
+                        }
+                    }
+                    if let Ok(v) = env::var("MACSL_VZ_BALLOON") {
+                        vz_extras.balloon = v.trim() != "0";
+                    }
+                    if let Ok(v) = env::var("MACSL_VZ_AUDIO") {
+                        vz_extras.audio = v.trim() != "0";
+                    }
+                    if let Ok(res) = env::var("MACSL_VZ_DISPLAY_RES") {
+                        let r = res.trim();
+                        if !r.is_empty() {
+                            vz_extras.display_res = vz::parse_display_res(r)?;
+                        }
+                    }
+                    if let Ok(v) = env::var("MACSL_VZ_HOST_ALIASES") {
+                        vz_extras.host_aliases = v.trim() != "0";
+                    }
+                    if let Ok(v) = env::var("MACSL_VZ_GUEST_AGENT") {
+                        vz_extras.install_guest_agent = v.trim() != "0";
+                    }
+                    if extra.shell != "default" {
+                        vz_extras.user_shell = Some(extra.shell.to_string());
+                    }
+                    if let Ok(pk) = env::var("MACSL_VZ_SSH_PUBKEY") {
+                        let p = pk.trim();
+                        if !p.is_empty() {
+                            vz_extras.extra_ssh_pubkey = Some(vz::validate_ssh_pubkey(p)?);
+                        }
+                    }
+                    if let Ok(pkgs) = env::var("MACSL_VZ_PACKAGES") {
+                        vz_extras.packages = vz::parse_package_list(&pkgs)?;
+                    }
+                    if let Ok(ports_raw) = env::var("MACSL_VZ_PORTS") {
+                        for tok in ports_raw.split(',') {
+                            let s = tok.trim();
+                            if s.is_empty() {
+                                continue;
+                            }
+                            let p: u16 = s
+                                .parse()
+                                .map_err(|_| format!("Invalid port forward '{s}'."))?;
+                            if p < 1024 || matches!(p, 22 | 5901 | 6080) {
+                                return Err(format!(
+                                    "Port {p} is reserved or privileged; choose 1024–65535."
+                                ));
+                            }
+                            if !initial_ports.contains(&p) {
+                                initial_ports.push(p);
+                            }
+                        }
+                    }
                 }
                 let create_req = backend::CreateRequest {
                     name,
@@ -1743,12 +1810,16 @@ fi
                     dns: &extra.dns,
                     mounts: &mounts,
                     lima_args: &args,
+                    vz_extras,
                 };
                 let res = backend.create(&ctx, &create_req);
                 if !backend.exists(&ctx, name) {
                     let _ = fs::remove_file(&spec);
                 }
                 res?;
+                for gport in initial_ports {
+                    let _ = workflow::add_port_mapping(&root, &home, name, gport, None);
+                }
                 if kind == backend::BackendKind::Lima
                     && extra.network == "private"
                     && yaml.is_file()

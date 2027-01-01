@@ -606,12 +606,160 @@ struct Setup: View {
   @ViewState private var guiUser = ""
   @ViewState private var guiPass = ""
   @ViewState private var privateNetwork = false
+  @ViewState private var mountMode: MountMode = .none
+  @ViewState private var mountPath = ""
+  @ViewState private var balloonEnabled = true
+  @ViewState private var audioEnabled = true
+  @ViewState private var displayRes = "1920x1200"
+  @ViewState private var guestAgentEnabled = true
+  @ViewState private var dnsPreset = "auto"
+  @ViewState private var customDNS = ""
+  @ViewState private var hostAliasesEnabled = true
+  @ViewState private var customMAC = ""
+  @ViewState private var initialPorts = ""
+  @ViewState private var guestShell: GuestShell = .default
+  @ViewState private var extraSSHPubkey = ""
+  @ViewState private var selectedPackages: Set<String> = []
   @ViewState private var selectedProfile: Profile = .auto
   @ViewState private var edited = false
   @ViewState private var initialized = false
   @AppStorage("defaultProfile") private var preset = Profile.auto.rawValue
   private let maxCPU = Profile.maxVMCPU
   private let maxRAM = Profile.maxVMRAM
+  private static let displayResOptions = [
+    "1920x1080", "1920x1200", "2560x1440", "3024x1964", "3840x2160",
+  ]
+  private static let dnsPresets: [(id: String, label: String)] = [
+    ("auto", "Auto"),
+    ("1.1.1.1", "Cloudflare"),
+    ("9.9.9.9", "Quad9"),
+    ("8.8.8.8", "Google"),
+    ("custom", "Custom"),
+  ]
+  private static let quickPackages = [
+    "git", "curl", "jq", "htop", "tmux", "vim",
+    "build-essential", "python3", "ripgrep", "unzip", "zsh", "tree",
+  ]
+  private var effectiveDNS: String {
+    if dnsPreset == "custom" {
+      let trimmed = customDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? "auto" : trimmed
+    }
+    return dnsPreset
+  }
+  private var dnsError: String? {
+    guard !privateNetwork, dnsPreset == "custom" else { return nil }
+    let t = customDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return nil }
+    let ipv4 = t.split(separator: ".", omittingEmptySubsequences: false)
+    if ipv4.count == 4 && ipv4.allSatisfy({ part in
+      guard let n = Int(part), (0...255).contains(n), String(n) == part else { return false }
+      return true
+    }) {
+      return nil
+    }
+    if t.contains(":") && t.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }) {
+      return nil
+    }
+    return "Enter a valid IPv4/IPv6 DNS address."
+  }
+  private var macError: String? {
+    let t = customMAC.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !t.isEmpty else { return nil }
+    let parts = t.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 6, parts.allSatisfy({ $0.count == 2 }),
+      let first = UInt8(parts[0], radix: 16),
+      parts.allSatisfy({ UInt8($0, radix: 16) != nil })
+    else { return "Use format xx:xx:xx:xx:xx:xx." }
+    if t == "00:00:00:00:00:00" || t == "ff:ff:ff:ff:ff:ff" {
+      return "MAC cannot be all-zero or broadcast."
+    }
+    if first & 1 == 1 { return "MAC must be unicast (first byte even)." }
+    return nil
+  }
+  private var portsError: String? {
+    let t = initialPorts.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return nil }
+    for tok in t.split(separator: ",") {
+      let s = tok.trimmingCharacters(in: .whitespaces)
+      if s.isEmpty { continue }
+      guard let p = Int(s), (1024...65535).contains(p), p != 5901, p != 6080 else {
+        return "Use ports 1024–65535 (22, 5901, 6080 reserved)."
+      }
+    }
+    return nil
+  }
+  private var sshKeyError: String? {
+    let t = extraSSHPubkey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return nil }
+    if t.count > 1024 || t.contains("\n") || t.contains("\r") || t.contains("\"") {
+      return "Paste a single clean line without quotes."
+    }
+    let validPrefix =
+      t.hasPrefix("ssh-ed25519 ") || t.hasPrefix("ssh-rsa ")
+      || t.hasPrefix("ecdsa-sha2-nistp256 ")
+    return validPrefix ? nil : "Must start with ssh-ed25519, ssh-rsa, or ecdsa-sha2-nistp256."
+  }
+  private var customizationValid: Bool {
+    dnsError == nil && macError == nil && portsError == nil && sshKeyError == nil
+  }
+  private var customBadgeCount: Int {
+    var n = 0
+    if rosetta { n += 1 }
+    if nested { n += 1 }
+    if mountMode != .none { n += 1 }
+    if !balloonEnabled { n += 1 }
+    if !guestAgentEnabled { n += 1 }
+    if distro.supportsGUI && guiMode && (!audioEnabled || displayRes != "1920x1200") { n += 1 }
+    if !privateNetwork && effectiveDNS != "auto" { n += 1 }
+    if !privateNetwork && !hostAliasesEnabled { n += 1 }
+    if !customMAC.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+    if !initialPorts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+    if guestShell != .default { n += 1 }
+    if !extraSSHPubkey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+    if !privateNetwork && !selectedPackages.isEmpty { n += 1 }
+    return n
+  }
+  private var createEnv: [String: String] {
+    var env: [String: String] = [
+      "MACSL_VZ_BALLOON": balloonEnabled ? "1" : "0",
+      "MACSL_VZ_AUDIO": audioEnabled ? "1" : "0",
+      "MACSL_VZ_DISPLAY_RES": displayRes,
+      "MACSL_VZ_HOST_ALIASES": hostAliasesEnabled ? "1" : "0",
+      "MACSL_VZ_GUEST_AGENT": guestAgentEnabled ? "1" : "0",
+    ]
+    let cleanMount = mountPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if mountMode != .none && !cleanMount.isEmpty {
+      env["MACSL_VZ_MOUNT_PATH"] = cleanMount
+    }
+    let cleanMAC = customMAC.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !cleanMAC.isEmpty { env["MACSL_VZ_MAC"] = cleanMAC }
+    let cleanPorts = initialPorts.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanPorts.isEmpty { env["MACSL_VZ_PORTS"] = cleanPorts }
+    let cleanKey = extraSSHPubkey.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanKey.isEmpty { env["MACSL_VZ_SSH_PUBKEY"] = cleanKey }
+    if !privateNetwork && !selectedPackages.isEmpty {
+      env["MACSL_VZ_PACKAGES"] = selectedPackages.sorted().joined(separator: ",")
+    }
+    return env
+  }
+  private func pickMountFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Select Shared Folder"
+    if panel.runModal() == .OK, let url = panel.url {
+      mountPath = url.path
+      if mountMode == .none { mountMode = .readOnly }
+    }
+  }
+  private func randomizeMAC() {
+    let b3 = Int.random(in: 0...255)
+    let b4 = Int.random(in: 0...255)
+    let b5 = Int.random(in: 0...255)
+    customMAC = String(format: "52:54:00:%02x:%02x:%02x", b3, b4, b5)
+  }
   private var runningUsage: (ram: Int, cpu: Int) {
     let active = store.machines.filter(\.running)
     return (active.reduce(0) { $0 + $1.ram }, active.reduce(0) { $0 + $1.cpu })
@@ -1189,7 +1337,7 @@ struct Setup: View {
             }
           }
 
-          // Collapsible Advanced Virtualization Options
+          // Collapsible Native Apple VZ Customization Suite
           VStack(alignment: .leading, spacing: 0) {
             Button {
               withAnimation(reduce ? nil : .easeOut(duration: 0.2)) {
@@ -1201,52 +1349,331 @@ struct Setup: View {
                   .font(.system(size: 11, weight: .bold))
                   .foregroundStyle(Color.muted)
                   .frame(width: 14)
-                Text(l10n.t("advanced_options"))
+                Text("Native Apple VZ Customization")
                   .font(.system(size: 13, weight: .semibold))
-                Text("Rosetta x86_64 & Nested KVM")
+                Text("VirtioFS · Hardware · Network & Ports · Cloud-Init")
                   .font(.caption)
                   .foregroundStyle(Color.muted)
+                  .lineLimit(1)
                 Spacer()
-                if rosetta {
-                  Text("Rosetta")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.neon)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.neon.opacity(0.14), in: Capsule())
+                if rosetta { badgePill("Rosetta") }
+                if nested { badgePill("KVM") }
+                if mountMode != .none {
+                  badgePill(mountMode == .readOnly ? "VirtioFS RO" : "VirtioFS RW")
                 }
-                if nested {
-                  Text("Nested KVM")
+                if customBadgeCount > 0 {
+                  Text("\(customBadgeCount) custom")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.neon)
+                    .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.neon.opacity(0.14), in: Capsule())
+                    .background(Color.white.opacity(0.08), in: Capsule())
                 }
               }
               .padding(.horizontal, 14)
-              .frame(height: 42)
+              .frame(height: 44)
               .contentShape(Rectangle())
             }
             if showAdvanced {
               Divider().opacity(0.5)
-              HStack(spacing: 12) {
-                Toggle(isOn: $rosetta) {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(l10n.t("rosetta_title")).font(.system(size: 13, weight: .semibold))
-                    Text("Run Intel Linux binaries on Apple Silicon").font(.caption)
+              VStack(spacing: 12) {
+                // Card 1: VirtioFS Shared Folder
+                VStack(alignment: .leading, spacing: 10) {
+                  HStack {
+                    Cap("VirtioFS Shared Folder")
+                    Spacer()
+                    Text(mountMode == .none ? "Isolated" : "Guest: \(mountPath.isEmpty ? "Home mirror" : "/mnt/project")")
+                      .font(.system(size: 10.5, design: .monospaced))
                       .foregroundStyle(Color.muted)
                   }
-                }.toggleStyle(.switch).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                  .glass(10, 0.035)
-                Toggle(isOn: $nested) {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(l10n.t("nested_title")).font(.system(size: 13, weight: .semibold))
-                    Text("Enable KVM inside Linux (M3 or newer)").font(.caption)
-                      .foregroundStyle(Color.muted)
+                  HStack(spacing: 4) {
+                    ForEach(MountMode.allCases, id: \.rawValue) { mode in
+                      let active = mountMode == mode
+                      Button {
+                        mountMode = mode
+                      } label: {
+                        Text(mode == .none ? "Isolated" : mode.label)
+                          .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                          .foregroundStyle(active ? Color.neon : Color.muted)
+                          .frame(maxWidth: .infinity)
+                          .frame(height: 28)
+                          .background(
+                            active ? Color.neon.opacity(0.15) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                      }
+                    }
                   }
-                }.toggleStyle(.switch).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                  .glass(10, 0.035)
+                  .padding(3)
+                  .glass(9, 0.04)
+                  if mountMode != .none {
+                    HStack(spacing: 8) {
+                      TextField("Host folder path (blank = Home directory)", text: $mountPath)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .glass(8, 0.05)
+                      Button {
+                        pickMountFolder()
+                      } label: {
+                        Label("Choose…", systemImage: "folder")
+                          .font(.system(size: 12, weight: .medium))
+                      }
+                      .buttonStyle(QuietButton())
+                      if !mountPath.isEmpty {
+                        Button {
+                          mountPath = ""
+                        } label: {
+                          Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.muted)
+                        }
+                      }
+                    }
+                  }
+                }
+                .padding(13)
+                .glass(11, 0.035)
+
+                // Card 2: Hardware & Performance
+                VStack(alignment: .leading, spacing: 10) {
+                  Cap("Hardware & Performance")
+                  LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                    spacing: 10
+                  ) {
+                    vzToggleCard(
+                      "Rosetta x86_64", "Run Intel Linux binaries on Apple Silicon",
+                      isOn: $rosetta)
+                    vzToggleCard(
+                      "Nested KVM", "Enable KVM inside Linux (M3 or newer)",
+                      isOn: $nested)
+                    vzToggleCard(
+                      "Memory Ballooning", "Reclaim idle guest RAM dynamically",
+                      isOn: $balloonEnabled)
+                    vzToggleCard(
+                      "Native vsock Agent", "Sub-3 ms shell & metrics (off = SSH only)",
+                      isOn: $guestAgentEnabled)
+                    if distro.supportsGUI && guiMode {
+                      vzToggleCard(
+                        "VirtioSound Audio", "Native CoreAudio output for GUI desktops",
+                        isOn: $audioEnabled)
+                      HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                          Text("VirtioGPU Display").font(.system(size: 12.5, weight: .semibold))
+                          Text("Scanout resolution").font(.caption2).foregroundStyle(Color.muted)
+                        }
+                        Spacer(minLength: 4)
+                        Picker("Display Resolution", selection: $displayRes) {
+                          ForEach(Self.displayResOptions, id: \.self) { res in
+                            Text(res).tag(res)
+                          }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 118)
+                      }
+                      .padding(11)
+                      .glass(9, 0.035)
+                    }
+                  }
+                }
+                .padding(13)
+                .glass(11, 0.035)
+
+                // Card 3: Networking, DNS & Ports
+                VStack(alignment: .leading, spacing: 10) {
+                  HStack {
+                    Cap("Networking, DNS & Ports")
+                    Spacer()
+                    if privateNetwork {
+                      Text("DNS & aliases paused in Private mode")
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
+                    }
+                  }
+                  if !privateNetwork {
+                    VStack(alignment: .leading, spacing: 6) {
+                      Text("DNS Resolver").font(.caption).foregroundStyle(Color.muted)
+                      HStack(spacing: 4) {
+                        ForEach(Self.dnsPresets, id: \.id) { presetItem in
+                          let active = dnsPreset == presetItem.id
+                          Button {
+                            dnsPreset = presetItem.id
+                          } label: {
+                            Text(presetItem.label)
+                              .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                              .foregroundStyle(active ? Color.neon : Color.muted)
+                              .frame(maxWidth: .infinity)
+                              .frame(height: 26)
+                              .background(
+                                active ? Color.neon.opacity(0.15) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                          }
+                        }
+                      }
+                      .padding(3)
+                      .glass(8, 0.04)
+                      if dnsPreset == "custom" {
+                        TextField("e.g. 1.1.1.1", text: $customDNS)
+                          .textFieldStyle(.plain)
+                          .font(.system(size: 12, design: .monospaced))
+                          .padding(.horizontal, 11)
+                          .frame(height: 32)
+                          .glass(8, 0.05)
+                        if let dnsError {
+                          Text(dnsError).font(.caption2).foregroundStyle(Color.orange)
+                        }
+                      }
+                    }
+                    vzToggleCard(
+                      "host.docker.internal alias", "Inject host aliases into /etc/hosts & DNS proxy",
+                      isOn: $hostAliasesEnabled)
+                  }
+                  HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                      Text("Persistent MAC Address").font(.caption).foregroundStyle(Color.muted)
+                      HStack(spacing: 6) {
+                        TextField("Auto (52:54:00:…)", text: $customMAC)
+                          .textFieldStyle(.plain)
+                          .font(.system(size: 12, design: .monospaced))
+                          .padding(.horizontal, 11)
+                          .frame(height: 32)
+                          .glass(8, 0.05)
+                        Button {
+                          randomizeMAC()
+                        } label: {
+                          Image(systemName: "die.face.5")
+                            .font(.system(size: 13))
+                        }
+                        .buttonStyle(QuietButton())
+                        .help("Generate random unicast MAC")
+                      }
+                      if let macError {
+                        Text(macError).font(.caption2).foregroundStyle(Color.orange)
+                      }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 5) {
+                      Text("Initial vsock Port Forwards").font(.caption).foregroundStyle(Color.muted)
+                      TextField("e.g. 3000, 8080", text: $initialPorts)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .glass(8, 0.05)
+                      if let portsError {
+                        Text(portsError).font(.caption2).foregroundStyle(Color.orange)
+                      }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  }
+                }
+                .padding(13)
+                .glass(11, 0.035)
+
+                // Card 4: Shell, SSH Key & First-Boot Packages
+                VStack(alignment: .leading, spacing: 10) {
+                  Cap("Shell, SSH Key & First-Boot Packages")
+                  HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                      Text("Default Login Shell").font(.caption).foregroundStyle(Color.muted)
+                      HStack(spacing: 4) {
+                        ForEach(GuestShell.allCases, id: \.rawValue) { sh in
+                          let active = guestShell == sh
+                          Button {
+                            guestShell = sh
+                          } label: {
+                            Text(sh.label)
+                              .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                              .foregroundStyle(active ? Color.neon : Color.muted)
+                              .frame(maxWidth: .infinity)
+                              .frame(height: 26)
+                              .background(
+                                active ? Color.neon.opacity(0.15) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                          }
+                        }
+                      }
+                      .padding(3)
+                      .glass(8, 0.04)
+                    }
+                    .frame(width: 250, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 5) {
+                      Text("Extra SSH Public Key (optional)").font(.caption).foregroundStyle(Color.muted)
+                      TextField("ssh-ed25519 AAAA… user@host", text: $extraSSHPubkey)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .glass(8, 0.05)
+                      if let sshKeyError {
+                        Text(sshKeyError).font(.caption2).foregroundStyle(Color.orange)
+                      }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  }
+                  VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                      Text("First-Boot Dev Packages (up to 12)")
+                        .font(.caption)
+                        .foregroundStyle(Color.muted)
+                      Spacer()
+                      if privateNetwork {
+                        Text("Disabled in Private mode")
+                          .font(.caption2)
+                          .foregroundStyle(Color.orange)
+                      } else if !selectedPackages.isEmpty {
+                        Button("Clear") { selectedPackages.removeAll() }
+                          .font(.caption2)
+                          .foregroundStyle(Color.neon)
+                      }
+                    }
+                    LazyVGrid(
+                      columns: [GridItem(.adaptive(minimum: 98, maximum: 140), spacing: 6)],
+                      spacing: 6
+                    ) {
+                      ForEach(Self.quickPackages, id: \.self) { pkg in
+                        let on = selectedPackages.contains(pkg)
+                        Button {
+                          guard !privateNetwork else { return }
+                          if on {
+                            selectedPackages.remove(pkg)
+                          } else if selectedPackages.count < 12 {
+                            selectedPackages.insert(pkg)
+                          }
+                        } label: {
+                          HStack(spacing: 4) {
+                            Image(systemName: on ? "checkmark.circle.fill" : "plus.circle")
+                              .font(.system(size: 10))
+                            Text(pkg)
+                              .font(.system(size: 11, design: .monospaced))
+                              .lineLimit(1)
+                          }
+                          .foregroundStyle(
+                            privateNetwork
+                              ? Color.muted.opacity(0.45)
+                              : (on ? Color.neon : .white.opacity(0.8))
+                          )
+                          .frame(maxWidth: .infinity)
+                          .frame(height: 28)
+                          .background(
+                            on && !privateNetwork
+                              ? Color.neon.opacity(0.14) : Color.white.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                          .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                              .stroke(
+                                on && !privateNetwork
+                                  ? Color.neon.opacity(0.45) : Color.white.opacity(0.08),
+                                lineWidth: 1))
+                        }
+                        .disabled(privateNetwork)
+                      }
+                    }
+                  }
+                }
+                .padding(13)
+                .glass(11, 0.035)
               }
               .padding(12)
             }
@@ -1290,7 +1717,34 @@ struct Setup: View {
                   privateNetwork ? "Private (Offline)" : "Internet (NAT)")
                 reviewTile(
                   "Virtualization", "square.stack.3d.up",
-                  "Rosetta: \(rosetta ? "On" : "Off") · KVM: \(nested ? "On" : "Off")")
+                  "Rosetta: \(rosetta ? "On" : "Off") · KVM: \(nested ? "On" : "Off") · Balloon: \(balloonEnabled ? "On" : "Off")")
+                reviewTile(
+                  "Shared Folder", "folder",
+                  mountMode == .none
+                    ? "Isolated (Off)"
+                    : "\(mountMode.label) · \(mountPath.isEmpty ? "Home" : (mountPath as NSString).lastPathComponent)")
+                reviewTile(
+                  "Agent & Shell", "apple.terminal",
+                  "\(guestAgentEnabled ? "vsock" : "SSH only") · \(guestShell.label)")
+                if effectiveGUI {
+                  reviewTile(
+                    "Display & Audio", "display",
+                    "\(displayRes) · Audio: \(audioEnabled ? "On" : "Off")")
+                }
+                if !privateNetwork && (effectiveDNS != "auto" || !hostAliasesEnabled) {
+                  reviewTile(
+                    "DNS & Aliases", "network",
+                    "DNS: \(effectiveDNS) · Aliases: \(hostAliasesEnabled ? "On" : "Off")")
+                }
+                let cleanPorts = initialPorts.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanPorts.isEmpty {
+                  reviewTile("Port Forwards", "arrow.left.arrow.right", cleanPorts)
+                }
+                if !privateNetwork && !selectedPackages.isEmpty {
+                  reviewTile(
+                    "First-Boot Packages", "shippingbox",
+                    selectedPackages.sorted().joined(separator: ", "))
+                }
               }
             }
           }
@@ -1366,22 +1820,26 @@ struct Setup: View {
             }
           }
           .buttonStyle(MainButton())
+          .disabled(!customizationValid)
         } else {
           Button {
             store.launch(
               name,
               create: [
                 distro.id, String(cpu), String(ram), String(disk),
-                rosetta ? "1" : "0", nested ? "1" : "0", "none",
-                "default", "0", "auto", effectiveGUI ? "1" : "0", desktopEnv.rawValue,
+                rosetta ? "1" : "0", nested ? "1" : "0", mountMode.rawValue,
+                guestShell.rawValue, "0", privateNetwork ? "auto" : effectiveDNS,
+                effectiveGUI ? "1" : "0", desktopEnv.rawValue,
                 privateNetwork ? "private" : "internet",
               ],
+              createEnv: createEnv,
               desktopEnv: effectiveGUI ? desktopEnv : nil,
               guiUser: effectiveGUI ? guiUser : "",
               guiPass: effectiveGUI ? guiPass : "")
           } label: {
             Label(l10n.t("start_linux"), systemImage: "play.fill")
-          }.buttonStyle(MainButton()).disabled(!valid || store.busy != nil || store.refreshing)
+          }.buttonStyle(MainButton())
+            .disabled(!valid || !customizationValid || store.busy != nil || store.refreshing)
             .keyboardShortcut(.defaultAction)
         }
       }
@@ -1404,6 +1862,26 @@ struct Setup: View {
     }.onChange(of: store.machines.count) { _, _ in suggest() }.onChange(of: preset) { _, value in
       apply(Profile(rawValue: value) ?? .auto)
     }
+  }
+  private func badgePill(_ title: String) -> some View {
+    Text(title)
+      .font(.system(size: 10, weight: .bold, design: .monospaced))
+      .foregroundStyle(Color.neon)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 3)
+      .background(Color.neon.opacity(0.14), in: Capsule())
+  }
+  private func vzToggleCard(_ title: String, _ subtitle: String, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.system(size: 12.5, weight: .semibold))
+        Text(subtitle).font(.caption2).foregroundStyle(Color.muted).lineLimit(1)
+      }
+    }
+    .toggleStyle(.switch)
+    .padding(11)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .glass(9, 0.035)
   }
   private func reviewTile(_ label: String, _ icon: String, _ value: String) -> some View {
     HStack(spacing: 12) {

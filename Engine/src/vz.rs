@@ -56,6 +56,35 @@ pub struct VzMount {
 }
 
 #[derive(Debug, Clone)]
+pub struct VzCreateExtras {
+    pub custom_mac: Option<String>,
+    pub balloon: bool,
+    pub audio: bool,
+    pub display_res: (u32, u32),
+    pub host_aliases: bool,
+    pub install_guest_agent: bool,
+    pub user_shell: Option<String>,
+    pub extra_ssh_pubkey: Option<String>,
+    pub packages: Vec<String>,
+}
+
+impl Default for VzCreateExtras {
+    fn default() -> Self {
+        Self {
+            custom_mac: None,
+            balloon: true,
+            audio: true,
+            display_res: (1920, 1200),
+            host_aliases: true,
+            install_guest_agent: true,
+            user_shell: None,
+            extra_ssh_pubkey: None,
+            packages: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CidataOptions {
     pub rosetta: bool,
     pub network: String,
@@ -63,6 +92,10 @@ pub struct CidataOptions {
     pub mounts: Vec<VzMount>,
     pub ssh_public_key: Option<String>,
     pub install_guest_agent: bool,
+    pub host_aliases: bool,
+    pub user_shell: Option<String>,
+    pub extra_ssh_pubkey: Option<String>,
+    pub packages: Vec<String>,
 }
 
 impl Default for CidataOptions {
@@ -74,8 +107,106 @@ impl Default for CidataOptions {
             mounts: Vec::new(),
             ssh_public_key: None,
             install_guest_agent: true,
+            host_aliases: true,
+            user_shell: None,
+            extra_ssh_pubkey: None,
+            packages: Vec::new(),
         }
     }
+}
+
+pub fn validate_mac_address(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() != 6 || parts.iter().any(|p| p.len() != 2) {
+        return Err("MAC address must use format xx:xx:xx:xx:xx:xx.".into());
+    }
+    let mut bytes = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        bytes[i] = u8::from_str_radix(part, 16)
+            .map_err(|_| "MAC address contains invalid hex digits.".to_string())?;
+    }
+    if bytes == [0; 6] || bytes == [0xFF; 6] {
+        return Err("MAC address cannot be all-zero or broadcast.".into());
+    }
+    if bytes[0] & 1 == 1 {
+        return Err("MAC address must be unicast (first byte must be even).".into());
+    }
+    Ok(s)
+}
+
+pub fn parse_display_res(raw: &str) -> Result<(u32, u32), String> {
+    match raw.trim() {
+        "1920x1080" => Ok((1920, 1080)),
+        "1920x1200" => Ok((1920, 1200)),
+        "2560x1440" => Ok((2560, 1440)),
+        "3024x1964" => Ok((3024, 1964)),
+        "3840x2160" => Ok((3840, 2160)),
+        _ => Err(
+            "Display resolution must be 1920x1080, 1920x1200, 2560x1440, 3024x1964, or 3840x2160."
+                .into(),
+        ),
+    }
+}
+
+pub fn validate_ssh_pubkey(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("SSH public key cannot be empty.".into());
+    }
+    if s.len() > 1024
+        || s.contains('\n')
+        || s.contains('\r')
+        || s.contains('"')
+        || s.bytes().any(|b| b < 0x20 || b == 0x7F)
+    {
+        return Err(
+            "SSH public key must be a single clean line without quotes or control chars.".into(),
+        );
+    }
+    if !(s.starts_with("ssh-ed25519 ")
+        || s.starts_with("ssh-rsa ")
+        || s.starts_with("ecdsa-sha2-nistp256 "))
+    {
+        return Err(
+            "SSH public key must start with ssh-ed25519, ssh-rsa, or ecdsa-sha2-nistp256.".into(),
+        );
+    }
+    Ok(s.to_string())
+}
+
+pub fn validate_package_name(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 48 {
+        return Err(format!("Invalid package name '{raw}'."));
+    }
+    if !bytes[0].is_ascii_alphanumeric()
+        || !bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+        })
+    {
+        return Err(format!("Invalid package name '{raw}'."));
+    }
+    Ok(s)
+}
+
+pub fn parse_package_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let pkg = validate_package_name(trimmed)?;
+        if !out.contains(&pkg) {
+            out.push(pkg);
+        }
+        if out.len() > 12 {
+            return Err("At most 12 first-boot packages are allowed.".into());
+        }
+    }
+    Ok(out)
 }
 
 /// Generates a per-machine Ed25519 SSH keypair inside `vm_dir` (`id_ed25519` mode `0600`)
@@ -215,10 +346,17 @@ pub fn build_cidata_iso_with_options(
     let init_sys = entry
         .map(|e| e.init_system)
         .unwrap_or(crate::catalog::InitSystem::Systemd);
-    let user_shell = if init_sys == crate::catalog::InitSystem::OpenRc {
-        "/bin/sh"
-    } else {
-        "/bin/bash"
+    let user_shell = match opts.user_shell.as_deref() {
+        Some("/bin/bash") => "/bin/bash",
+        Some("/bin/zsh") => "/bin/zsh",
+        Some("/bin/sh") => "/bin/sh",
+        _ => {
+            if init_sys == crate::catalog::InitSystem::OpenRc {
+                "/bin/sh"
+            } else {
+                "/bin/bash"
+            }
+        }
     };
     let mut user_data = format!(
         concat!(
@@ -241,14 +379,34 @@ pub fn build_cidata_iso_with_options(
         host = hostname,
         shell = user_shell,
     );
+    let mut auth_keys = Vec::new();
     if let Some(ref pubkey) = opts.ssh_public_key {
         let clean = pubkey.trim();
         if !clean.is_empty() && !clean.contains('\n') && !clean.contains('"') {
-            user_data.push_str(&format!("    ssh_authorized_keys:\n      - \"{clean}\"\n"));
+            auth_keys.push(clean.to_string());
+        }
+    }
+    if let Some(ref extra_key) = opts.extra_ssh_pubkey {
+        let clean = validate_ssh_pubkey(extra_key)?;
+        if !auth_keys.contains(&clean) {
+            auth_keys.push(clean);
+        }
+    }
+    if !auth_keys.is_empty() {
+        user_data.push_str("    ssh_authorized_keys:\n");
+        for k in auth_keys {
+            user_data.push_str(&format!("      - \"{k}\"\n"));
+        }
+    }
+    if opts.network != "private" && !opts.packages.is_empty() {
+        user_data.push_str("packages:\n");
+        for pkg in &opts.packages {
+            let valid_pkg = validate_package_name(pkg)?;
+            user_data.push_str(&format!("  - {valid_pkg}\n"));
         }
     }
     let mut has_write_files = false;
-    if opts.network != "private" {
+    if opts.network != "private" && opts.host_aliases {
         has_write_files = true;
         user_data.push_str(concat!(
             "write_files:\n",
@@ -344,7 +502,9 @@ pub fn build_cidata_iso_with_options(
         }
     }
     if opts.network != "private" {
-        user_data.push_str("  - [/usr/local/bin/macsl-sync-hosts]\n");
+        if opts.host_aliases {
+            user_data.push_str("  - [/usr/local/bin/macsl-sync-hosts]\n");
+        }
         if !opts.dns_servers.is_empty() {
             let dns_joined = opts.dns_servers.join(" ");
             if init_sys == crate::catalog::InitSystem::Systemd {
@@ -610,6 +770,15 @@ pub fn write_vz_config(
     spec: &NativeVmSpec<'_>,
     mac_address: &str,
 ) -> Result<(), String> {
+    write_vz_config_with_extras(vm_dir, spec, mac_address, &VzCreateExtras::default())
+}
+
+pub fn write_vz_config_with_extras(
+    vm_dir: &Path,
+    spec: &NativeVmSpec<'_>,
+    mac_address: &str,
+    extras: &VzCreateExtras,
+) -> Result<(), String> {
     let dns_list = parse_dns_list(spec.dns);
     let dns_json = dns_list
         .iter()
@@ -630,6 +799,7 @@ pub fn write_vz_config(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let (dw, dh) = extras.display_res;
     let cfg = format!(
         "{{\n\
          \x20 \"name\": \"{}\",\n\
@@ -642,6 +812,11 @@ pub fn write_vz_config(
          \x20 \"gui\": {},\n\
          \x20 \"network\": \"{}\",\n\
          \x20 \"macAddress\": \"{}\",\n\
+         \x20 \"balloon\": {},\n\
+         \x20 \"audio\": {},\n\
+         \x20 \"displayWidth\": {},\n\
+         \x20 \"displayHeight\": {},\n\
+         \x20 \"hostAliases\": {},\n\
          \x20 \"dns\": [{dns_json}],\n\
          \x20 \"mounts\": [{mounts_json}]\n\
          }}\n",
@@ -655,6 +830,11 @@ pub fn write_vz_config(
         spec.gui,
         json_escape(spec.network),
         json_escape(mac_address),
+        extras.balloon,
+        extras.audio,
+        dw,
+        dh,
+        extras.host_aliases,
     );
     fs::write(vm_dir.join("config.json"), cfg).map_err(|e| e.to_string())
 }
@@ -662,11 +842,29 @@ pub fn write_vz_config(
 /// Prepares a native VZ VM directory (`~/.mac-sl/vz/<name>/`) with `config.json`, `mac-address`,
 /// `seed.iso`, and a sparse `disk.raw` image.
 pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), String> {
+    init_native_vm_with_extras(vz_root, spec, &VzCreateExtras::default())
+}
+
+pub fn init_native_vm_with_extras(
+    vz_root: &Path,
+    spec: &NativeVmSpec<'_>,
+    extras: &VzCreateExtras,
+) -> Result<(), String> {
     if spec.network != "internet" && spec.network != "private" {
         return Err("Network mode must be 'internet' or 'private'.".into());
     }
     for m in spec.mounts {
         validate_vz_mount(m)?;
+    }
+    let mac = match extras.custom_mac {
+        Some(ref custom) => validate_mac_address(custom)?,
+        None => generate_persistent_mac(spec.name),
+    };
+    if let Some(ref extra_key) = extras.extra_ssh_pubkey {
+        let _ = validate_ssh_pubkey(extra_key)?;
+    }
+    for pkg in &extras.packages {
+        let _ = validate_package_name(pkg)?;
     }
     let vm_dir = vz_root.join(spec.name);
     if vm_dir.exists() {
@@ -679,9 +877,11 @@ pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), Str
         .map_err(|e| e.to_string())?;
 
     let ssh_pub = ensure_vz_ssh_key(&vm_dir, spec.name).ok();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let _ = stage_guest_agent(&vm_dir, &dir.join("msl-guest"));
+    if extras.install_guest_agent {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let _ = stage_guest_agent(&vm_dir, &dir.join("msl-guest"));
+            }
         }
     }
     let opts = CidataOptions {
@@ -690,7 +890,11 @@ pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), Str
         dns_servers: parse_dns_list(spec.dns),
         mounts: spec.mounts.to_vec(),
         ssh_public_key: ssh_pub,
-        install_guest_agent: true,
+        install_guest_agent: extras.install_guest_agent,
+        host_aliases: extras.host_aliases,
+        user_shell: extras.user_shell.clone(),
+        extra_ssh_pubkey: extras.extra_ssh_pubkey.clone(),
+        packages: extras.packages.clone(),
     };
     let seed_iso = vm_dir.join("seed.iso");
     if let Err(e) = build_cidata_iso_with_options(spec.name, spec.template, &opts, &seed_iso) {
@@ -704,9 +908,8 @@ pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), Str
         return Err(e);
     }
 
-    let mac = generate_persistent_mac(spec.name);
     let _ = fs::write(vm_dir.join("mac-address"), format!("{mac}\n"));
-    write_vz_config(&vm_dir, spec, &mac)?;
+    write_vz_config_with_extras(&vm_dir, spec, &mac, extras)?;
     Ok(())
 }
 
@@ -988,10 +1191,9 @@ pub fn snapshot_native_vm(vz_root: &Path, src: &str, dst: &str) -> Result<(), St
     let opts = CidataOptions {
         rosetta,
         network,
-        dns_servers: Vec::new(),
-        mounts: Vec::new(),
         ssh_public_key: ssh_pub,
         install_guest_agent: true,
+        ..CidataOptions::default()
     };
     if let Err(e) = build_cidata_iso_with_options(dst, &template, &opts, &dst_dir.join("seed.iso"))
     {
@@ -1039,10 +1241,9 @@ pub fn update_vz_config_identity(
     let opts = CidataOptions {
         rosetta,
         network,
-        dns_servers: Vec::new(),
-        mounts: Vec::new(),
         ssh_public_key: ssh_pub,
         install_guest_agent: true,
+        ..CidataOptions::default()
     };
     build_cidata_iso_with_options(new_name, &template, &opts, &vm_dir.join("seed.iso"))?;
     Ok(fresh_mac)
@@ -1380,6 +1581,7 @@ mod tests {
                     read_only: false,
                 },
             ],
+            ..CidataOptions::default()
         };
         let iso = tmp.join("seed.iso");
         build_cidata_iso_with_options("dev-vz", "debian-13", &opts, &iso).unwrap();
@@ -1438,6 +1640,100 @@ mod tests {
         let mac2 = parse_config_field_str(&cfg2, "macAddress").unwrap();
         assert_ne!(mac1, mac2);
         assert!(cfg2.contains("\"network\": \"private\""));
+
+        let _ = fs::remove_dir_all(&vz_root);
+    }
+
+    #[test]
+    fn vz_customization_validators_and_emission() {
+        assert_eq!(
+            validate_mac_address("52:54:00:AB:CD:EF").unwrap(),
+            "52:54:00:ab:cd:ef"
+        );
+        assert!(validate_mac_address("51:54:00:aa:bb:cc").is_err()); // multicast
+        assert!(validate_mac_address("00:00:00:00:00:00").is_err());
+        assert!(validate_mac_address("ff:ff:ff:ff:ff:ff").is_err());
+        assert!(validate_mac_address("not-a-mac").is_err());
+
+        assert_eq!(parse_display_res("2560x1440").unwrap(), (2560, 1440));
+        assert_eq!(parse_display_res("3840x2160").unwrap(), (3840, 2160));
+        assert!(parse_display_res("640x480").is_err());
+
+        assert!(validate_ssh_pubkey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@mac").is_ok());
+        assert!(validate_ssh_pubkey("ssh-ed25519 AAAA\nrm -rf /").is_err());
+        assert!(validate_ssh_pubkey("ssh-ed25519 \"quoted\"").is_err());
+        assert!(validate_ssh_pubkey("telnet-key AAAA").is_err());
+
+        assert_eq!(
+            parse_package_list("git, jq, git, htop").unwrap(),
+            vec!["git", "jq", "htop"]
+        );
+        assert!(parse_package_list("git;rm -rf /").is_err());
+        assert!(parse_package_list("a,b,c,d,e,f,g,h,i,j,k,l,m").is_err());
+
+        let vz_root = std::env::temp_dir().join(format!("macsl-vz-custom-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&vz_root);
+        let share = vz_root.join("proj");
+        fs::create_dir_all(&share).unwrap();
+        let mounts = [VzMount {
+            tag: "project".into(),
+            host_path: share.to_string_lossy().into_owned(),
+            guest_path: "/mnt/project".into(),
+            read_only: false,
+        }];
+        let spec = NativeVmSpec {
+            name: "custom-vm",
+            template: "debian-13",
+            cpus: 4,
+            ram_gib: 8,
+            disk_gib: 32,
+            rosetta: true,
+            nested: false,
+            gui: true,
+            network: "internet",
+            dns: "1.1.1.1,9.9.9.9",
+            mounts: &mounts,
+        };
+        let extras = VzCreateExtras {
+            custom_mac: Some("52:54:00:11:22:33".into()),
+            balloon: false,
+            audio: false,
+            display_res: (2560, 1440),
+            host_aliases: false,
+            install_guest_agent: false,
+            user_shell: Some("/bin/zsh".into()),
+            extra_ssh_pubkey: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExtra me@mac".into()),
+            packages: vec!["git".into(), "jq".into()],
+        };
+        init_native_vm_with_extras(&vz_root, &spec, &extras).unwrap();
+        let cfg = fs::read_to_string(vz_root.join("custom-vm/config.json")).unwrap();
+        assert!(cfg.contains("\"macAddress\": \"52:54:00:11:22:33\""));
+        assert!(cfg.contains("\"balloon\": false"));
+        assert!(cfg.contains("\"audio\": false"));
+        assert!(cfg.contains("\"displayWidth\": 2560"));
+        assert!(cfg.contains("\"displayHeight\": 1440"));
+        assert!(cfg.contains("\"hostAliases\": false"));
+
+        let iso = fs::read(vz_root.join("custom-vm/seed.iso")).unwrap();
+        let text = String::from_utf8_lossy(&iso);
+        assert!(text.contains("shell: /bin/zsh"));
+        assert!(text.contains("AAAAC3NzaC1lZDI1NTE5AAAAIExtra me@mac"));
+        assert!(text.contains("packages:\n  - git\n  - jq\n"));
+        assert!(!text.contains("macsl-sync-hosts"));
+        assert!(!text.contains("macsl-install-guest"));
+
+        // Private mode suppresses packages and host aliases even if requested.
+        let priv_iso = vz_root.join("priv-seed.iso");
+        let priv_opts = CidataOptions {
+            network: "private".into(),
+            host_aliases: true,
+            packages: vec!["curl".into()],
+            ..CidataOptions::default()
+        };
+        build_cidata_iso_with_options("priv-vm", "debian-13", &priv_opts, &priv_iso).unwrap();
+        let priv_text = String::from_utf8_lossy(&fs::read(&priv_iso).unwrap()).into_owned();
+        assert!(!priv_text.contains("packages:"));
+        assert!(!priv_text.contains("macsl-sync-hosts"));
 
         let _ = fs::remove_dir_all(&vz_root);
     }

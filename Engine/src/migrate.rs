@@ -285,6 +285,7 @@ fn migrate_lima_to_vz_inner(
             mounts: mounts.clone(),
             ssh_public_key: ssh_pub,
             install_guest_agent: true,
+            ..vz::CidataOptions::default()
         };
         vz::build_cidata_iso_with_options(name, template, &opts, &stage_dir.join("seed.iso"))?;
         let vm_spec = vz::NativeVmSpec {

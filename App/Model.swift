@@ -558,13 +558,14 @@ enum WorkspacePage: Hashable {
     }
   }
   func launch(
-    _ name: String, create: [String]? = nil, desktopEnv: DesktopEnvironment? = nil,
+    _ name: String, create: [String]? = nil, createEnv: [String: String] = [:],
+    desktopEnv: DesktopEnvironment? = nil,
     guiUser: String = "", guiPass: String = "",
     llmProvider: String? = nil, llmModel: String = ""
   ) {
     perform(
-      name, create: create, desktopEnv: desktopEnv, guiUser: guiUser, guiPass: guiPass,
-      llmProvider: llmProvider, llmModel: llmModel)
+      name, create: create, createEnv: createEnv, desktopEnv: desktopEnv, guiUser: guiUser,
+      guiPass: guiPass, llmProvider: llmProvider, llmModel: llmModel)
   }
   func stop(_ name: String) { perform(name, action: .stop) }
   func confirm(_ request: Confirmation, typed: String) {
@@ -647,7 +648,8 @@ enum WorkspacePage: Hashable {
     }
   }
   private func perform(
-    _ name: String, create: [String]? = nil, action: MachineAction? = nil, typed: String = "",
+    _ name: String, create: [String]? = nil, createEnv: [String: String] = [:],
+    action: MachineAction? = nil, typed: String = "",
     desktopEnv: DesktopEnvironment? = nil, guiUser: String = "", guiPass: String = "",
     llmProvider: String? = nil, llmModel: String = "",
     stayOnPage: Bool = false
@@ -694,7 +696,7 @@ enum WorkspacePage: Hashable {
       let monitor = Task { await observeDownload(name) }
       defer { monitor.cancel() }
       do {
-        if let create { try await track(["create", name] + create) }
+        if let create { try await track(["create", name] + create, env: createEnv) }
         try Task.checkCancellation()
         if stages.contains(.stop) {
           busy?.advance(.stop)

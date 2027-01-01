@@ -68,7 +68,7 @@ Download the ready-to-install macOS Apple Silicon (ARM64) disk image directly fr
 | File | Size | Purpose |
 |---|---|---|
 | **[`dist/MAC-SL-0.6.0-arm64.dmg`](dist/MAC-SL-0.6.0-arm64.dmg)** | 10 MB | Compressed Lima-free macOS installer (`MAC-SL.app` 12 MB + `/Applications` shortcut + `LICENSE`) — **67% smaller** than v0.5.0! |
-| **[`dist/MAC-SL-0.6.0-arm64.dmg.sha256`](dist/MAC-SL-0.6.0-arm64.dmg.sha256)** | — | SHA-256 verification checksum (`d26977a390751e6fc5b83fedc5c92148b6e3645877e81eb30975418317b38c2b`) |
+| **[`dist/MAC-SL-0.6.0-arm64.dmg.sha256`](dist/MAC-SL-0.6.0-arm64.dmg.sha256)** | — | SHA-256 verification checksum (`baf958822321d693d7402169cad468df7ce6dddd9bcb537b48a3329b312ca2e2`) |
 
 ### Install Steps
 1. Open **`dist/MAC-SL-0.6.0-arm64.dmg`**.
@@ -358,6 +358,7 @@ Every Linux family appears immediately in **New machine** (`All` selected by def
 - **4 Resource Presets:** `Light` (1c/1G/16G), `Balanced` (2c/2G/24G), `Developer` (4c/4G/48G), `Pro` (8c/8G/64G), plus granular steppers up to `32 vCPU / 64 GiB RAM / 512 GiB disk`.
 - **Network Access:** **Internet (NAT)** or **Private (Offline)** (disables `.hostResolver` and drops default IPv4/IPv6 routes on boot while preserving host–guest SSH/GUI loopback).
 - **Virtualization Toggles:** Apple **Rosetta x86_64** emulation and **Nested Virtualization (KVM)** on M3+.
+- **Native Apple VZ Creation Customizations (Lima-Free):** Expandable **Native Apple VZ Customization** suite during VM creation covering **VirtioFS shared folders** (`Isolated` / `Read-only` / `Read & Write` with host folder picker → `/mnt/project`), **Memory Ballooning**, **Native `msl-guest` vsock agent** toggle (off = SSH fallback), **VirtioGPU display resolution** (`1920x1080`–`3840x2160`) & **VirtioSound audio** for GUI desktops, **DNS resolver presets** (`Auto`, `1.1.1.1`, `9.9.9.9`, `8.8.8.8`, custom IPv4/IPv6), **`host.docker.internal` alias toggle**, **persistent unicast MAC address** with randomizer, **initial `vsock` port forwards** (blocking reserved `22`, `5901`, `6080`), **default login shell** (`bash` / `zsh` / `sh`), **extra SSH public key**, and up to **12 first-boot dev packages** (automatically disabled in Private mode).
 - **Post-Launch Management:** Dedicated full-page **Edit resources** (with anti-shrink disk guard), **Clone**, **Local Checkpoints**, **Shared project folder** (`Off` / `Read-only` / `Writable`), **Forwarded service URLs** (auto-remaps busy host ports), **Factory Reset**, and **Safe Delete**.
 
 ### Built-in 60 FPS Multi-Tab Terminal & Hardened OpenSSH

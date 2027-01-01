@@ -131,6 +131,7 @@ pub struct CreateRequest<'a> {
     pub dns: &'a str,
     pub mounts: &'a [vz::VzMount],
     pub lima_args: &'a [String],
+    pub vz_extras: vz::VzCreateExtras,
 }
 
 pub struct EditRequest<'a> {
@@ -426,7 +427,7 @@ impl VmBackend for VzBackend {
             dns: req.dns,
             mounts: req.mounts,
         };
-        vz::init_native_vm(&ctx.vz_root, &spec)?;
+        vz::init_native_vm_with_extras(&ctx.vz_root, &spec, &req.vz_extras)?;
         let vm_dir = self.vm_dir(ctx, req.name);
         let skip_fetch = cfg!(test)
             || std::env::var("MACSL_VZ_SKIP_IMAGE_FETCH")
@@ -524,6 +525,7 @@ impl VmBackend for VzBackend {
             mounts: req.mounts.to_vec(),
             ssh_public_key: ssh_pub,
             install_guest_agent: true,
+            ..vz::CidataOptions::default()
         };
         vz::build_cidata_iso_with_options(req.name, &template, &opts, &vm_dir.join("seed.iso"))?;
         let spec = vz::NativeVmSpec {
@@ -748,6 +750,7 @@ mod tests {
             dns: "auto",
             mounts: &[],
             lima_args: &[],
+            vz_extras: vz::VzCreateExtras::default(),
         };
         backend.create(&ctx, &create_req).unwrap();
         assert!(backend.exists(&ctx, "nlab"));

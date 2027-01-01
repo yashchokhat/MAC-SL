@@ -27,6 +27,11 @@ struct NativeConfig: Decodable {
   let macAddress: String?
   let dns: [String]?
   let mounts: [NativeMount]?
+  let balloon: Bool?
+  let audio: Bool?
+  let displayWidth: Int?
+  let displayHeight: Int?
+  let hostAliases: Bool?
 }
 
 private let forbiddenMountRoots: Set<String> = [
@@ -218,12 +223,17 @@ final class HostDNSProxy: NSObject, VZVirtioSocketListenerDelegate {
   private var running = false
   private(set) var udpPort: UInt16 = 0
   private let pinnedDNS: Bool
+  private let hostAliases: Bool
 
-  init(gatewayIP: String, upstreams: [String], pinnedDNS: Bool, stateURL: URL?) {
+  init(
+    gatewayIP: String, upstreams: [String], pinnedDNS: Bool, stateURL: URL?,
+    hostAliases: Bool = true
+  ) {
     self.gatewayIP = gatewayIP
     self.upstreams = upstreams
     self.pinnedDNS = pinnedDNS
     self.stateURL = stateURL
+    self.hostAliases = hostAliases
     super.init()
   }
 
@@ -340,7 +350,7 @@ final class HostDNSProxy: NSObject, VZVirtioSocketListenerDelegate {
     guard let q = parseDNSQuestion(query) else {
       return buildServFailReply(query: query)
     }
-    if q.qtype == 1 && q.qclass == 1
+    if hostAliases && q.qtype == 1 && q.qclass == 1
       && (q.name == "host.docker.internal" || q.name == "host.macsl.internal")
     {
       if let reply = buildARecordReply(query: query, questionEnd: q.end, ip: currentGatewayIP) {
@@ -711,7 +721,9 @@ func buildVMConfig(dir: URL, cfg: NativeConfig, bridge: ConsoleBridge) throws
     vm.networkDevices = [net]
   }
   vm.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
-  vm.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+  if cfg.balloon ?? true {
+    vm.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+  }
   vm.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 
   // Zero-SSH VirtioConsole Serial Port
@@ -723,16 +735,20 @@ func buildVMConfig(dir: URL, cfg: NativeConfig, bridge: ConsoleBridge) throws
 
   // Optional native Apple Virtualization GUI display, keyboard, pointer & audio
   if cfg.gui == true {
+    let w = max(800, min(3840, cfg.displayWidth ?? 1920))
+    let h = max(600, min(2160, cfg.displayHeight ?? 1200))
     let gfx = VZVirtioGraphicsDeviceConfiguration()
-    gfx.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: 1920, heightInPixels: 1200)]
+    gfx.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: w, heightInPixels: h)]
     vm.graphicsDevices = [gfx]
     vm.keyboards = [VZUSBKeyboardConfiguration()]
     vm.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
-    let audio = VZVirtioSoundDeviceConfiguration()
-    let output = VZVirtioSoundDeviceOutputStreamConfiguration()
-    output.sink = VZHostAudioOutputStreamSink()
-    audio.streams = [output]
-    vm.audioDevices = [audio]
+    if cfg.audio ?? true {
+      let audio = VZVirtioSoundDeviceConfiguration()
+      let output = VZVirtioSoundDeviceOutputStreamConfiguration()
+      output.sink = VZHostAudioOutputStreamSink()
+      audio.streams = [output]
+      vm.audioDevices = [audio]
+    }
   }
 
   // VirtioFS directory shares: optional Rosetta + macsl-runtime (msl-guest) + validated shared project folders
@@ -1318,7 +1334,8 @@ final class VsockPortForwarder {
           gatewayIP: detectHostGatewayIP(),
           upstreams: initialUpstreams,
           pinnedDNS: isPinned,
-          stateURL: dir.appendingPathComponent("host-dns.json"))
+          stateURL: dir.appendingPathComponent("host-dns.json"),
+          hostAliases: cfg.hostAliases ?? true)
         try proxy.startUDP()
         dnsProxy = proxy
         let mon = HostDNSMonitor { servers in
