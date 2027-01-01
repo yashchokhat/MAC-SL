@@ -2120,6 +2120,9 @@ struct MachineView: View {
   @Environment(\.openWindow) private var openWindow
   let vm: Machine
   @AppStorage("showStatus") private var status = true
+  @AppStorage("terminalAI") private var agentEnabled = false
+  @ViewState private var agentOpen = false
+  private var agentAvailable: Bool { agentEnabled && !showingDesktop && store.active?.acceptsAgent == true }
   var showingDesktop: Bool {
     vm.gui && (store.viewMode[vm.id] ?? true)
   }
@@ -2217,7 +2220,9 @@ struct MachineView: View {
         if showingDesktop {
           LinuxDisplayPane(vm: vm, store: store).id("gui-\(vm.id)")
         } else {
-          TerminalPane(session: tab).id(tab.id)
+          MachineTerminal(vm: vm, tab: tab, enabled: agentAvailable && tab.acceptsAgent,
+            canRun: vm.running && store.busy == nil, open: $agentOpen,
+            settings: { store.openPage(.settings) })
         }
         if status && !fullDesktop {
           HStack {

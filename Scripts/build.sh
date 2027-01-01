@@ -10,8 +10,13 @@ app="$target/Contents"
 runtime="$app/Resources/runtime"
 rm -rf "$target"
 mkdir -p "$app/MacOS" "$runtime/bin"
+if [[ -d Agent ]]; then
+  mkdir -p "$app/Resources/Agent"
+  cp -f Agent/{assistant.py,requirements.txt} "$app/Resources/Agent/"
+fi
 cp -f App/Assets/*.png "$app/Resources/"
 if [[ -f LICENSE ]]; then cp -f LICENSE "$app/Resources/LICENSE"; fi
+if [[ -f NOTICE ]]; then cp -f NOTICE "$app/Resources/NOTICE"; fi
 cp -f App/Info.plist "$app/"
 plutil -lint "$app/Info.plist"
 cp -f Engine/target/release/msl "$runtime/bin/msl"

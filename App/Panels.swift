@@ -745,6 +745,8 @@ struct Preferences: View {
       }.font(.system(size: CGFloat(font), design: .monospaced)).padding(14).glass(10, 0.05)
       Toggle(l10n.t("show_status_bar"), isOn: $status).toggleStyle(.switch)
       Divider()
+      TerminalAgentSettings()
+      Divider()
       Cap(l10n.t("storage_engine"))
       VStack(alignment: .leading, spacing: 8) {
         HStack {

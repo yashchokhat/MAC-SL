@@ -2,6 +2,7 @@ import Foundation
 
 @main struct Smoke {
   @MainActor static func main() async throws {
+    try await AgentSmoke.run()
     precondition(Distro.families.count == 19 && Set(Distro.families.map(\.name)).count == 19)
     precondition(Set(Distro.families.flatMap(\.versions)) == Set(Distro.all))
     let byId = Dictionary(uniqueKeysWithValues: Distro.all.map { ($0.id, $0) })
@@ -88,8 +89,27 @@ import Foundation
 
     precondition(text(a).contains("result-hello1") && !text(a).contains("hello2"))
     precondition(text(b).contains("result-hello2") && !text(b).contains("hello1"))
+    var observation: Result<String, Error>?
+    try b.runApproved(.disk, machine: vm.id) { observation = $0 }
+    for _ in 0..<50 where observation == nil { try await Task.sleep(nanoseconds: 40_000_000) }
+    let captured = try observation?.get()
+    precondition(captured == "result--h /" && text(b).contains("df -h /") && !text(a).contains("df -h /"))
+    do {
+      try b.runApproved(.disk, machine: "different") { _ in }
+      preconditionFailure("Check crossed machines")
+    } catch is AgentIssue {}
+    try b.runApproved(.disk, machine: vm.id) { observation = $0 }
+    b.send("partial")
+    guard case .failure = observation else { preconditionFailure("Typing must stop capture") }
+    do {
+      try b.runApproved(.load, machine: vm.id) { _ in }
+      preconditionFailure("Check overwrote user input")
+    } catch is AgentIssue {}
+    b.send("\r")
+    print("Passed active terminal checks, output isolation, typing cancellation and partial input guard")
     store.connect(remote)
     let ssh = store.active!
+    precondition(!ssh.acceptsAgent)
     ssh.send("hello\r")
     for _ in 0..<50 where !text(ssh).contains("remote-hello") {
       try await Task.sleep(nanoseconds: 50_000_000)

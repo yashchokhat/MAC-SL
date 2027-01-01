@@ -703,14 +703,18 @@ enum WorkspacePage: Hashable {
         }
         if action == .delete {
           busy?.advance(.delete)
+          let history = AgentHistory.forVM(name)
           try await track(["delete", name, "--confirm", typed])
+          try? history?.clear()
           if UserDefaults.standard.string(forKey: "lastMachine") == name {
             UserDefaults.standard.removeObject(forKey: "lastMachine")
           }
         }
         if action == .reset {
           busy?.advance(.reset)
+          let history = AgentHistory.forVM(name)
           try await track(["reset", name, "--confirm", typed])
+          try? history?.clear()
         }
         if stages.contains(.boot) {
           if stages.contains(.image) {

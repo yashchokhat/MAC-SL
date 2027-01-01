@@ -1,0 +1,203 @@
+# MAC-SL Native Virtualization Migration Plan (Replace Lima with `msl` + `msl-vz`)
+
+Goal: Replace the bundled Go `limactl` + `lima-guestagent` runtime with MAC-SL's own in-built Rust + Apple Virtualization.framework engine (`msl` + `msl-vz`) through 7 safe, incremental phases. Every existing feature works identically or better, and every known disadvantage or risk is engineered out directly within the phases below.
+
+---
+
+## OS Support Summary (After Migration)
+
+- **55 built-in OS & runtime templates across 19 families** — **100% parity** with current `Distro.all` / `DISTROS`:
+    1. **Ubuntu (9):** `ubuntu-24.04`, `ubuntu-26.04`, `ubuntu-26.10`, `ubuntu-25.10`, `ubuntu-25.04`, `ubuntu-24.10`, `ubuntu-22.04`, `ubuntu-20.04`, `experimental/ubuntu-27.04`
+    2. **Debian (4):** `debian-13`, `debian-12`, `debian-11`, `experimental/debian-sid`
+    3. **Fedora (6):** `fedora-45`, `fedora-44`, `fedora-43`, `fedora-42`, `fedora-41`, `experimental/fedora-rawhide`
+    4. **Alpine (5):** `alpine-3.25`, `alpine-3.24`, `alpine-3.23`, `alpine-3.22`, `alpine-3.21`
+    5. **Arch Linux (1):** `archlinux`
+    6. **Rocky Linux (3):** `rocky-10`, `rocky-9`, `rocky-8`
+    7. **AlmaLinux (4):** `almalinux-10`, `almalinux-9`, `almalinux-8`, `experimental/almalinux-kitten-10`
+    8. **openSUSE (3):** `opensuse-leap-16`, `opensuse-leap-15`, `experimental/opensuse-tumbleweed`
+    9. **CentOS Stream (2):** `centos-stream-10`, `centos-stream-9`
+    10. **Oracle Linux (3):** `oraclelinux-10`, `oraclelinux-9`, `oraclelinux-8`
+    11. **Gentoo (1):** `experimental/gentoo`
+    12. **Docker (2):** `docker` (Rootless), `docker-rootful`
+    13. **Podman (2):** `podman` (Rootless), `podman-rootful`
+    14. **BuildKit (1):** `buildkit`
+    15. **K3s (1):** `k3s`
+    16. **Kubernetes (4):** `k8s`, `k0s`, `experimental/rke2`, `experimental/u7s` (Usernetes)
+    17. **Apptainer (2):** `apptainer` (Rootless), `apptainer-rootful`
+    18. **faasd (1):** `faasd`
+    19. **Linuxbrew (1):** `homebrew-linux`
+    - **Total:** `9+4+6+5+1+3+4+3+2+3+1+2+2+1+1+4+2+1+1 = 55` templates across **19 families**.
+- **Extensible beyond 55:** Because the native manifest + pure-Rust ISO 9660 `cidata` builder are independent of Lima's template repo, MAC-SL can also cleanly add **Kali Linux ARM64**, **NixOS ARM64**, and **user-supplied custom ARM64 `.qcow2`/`.img` cloud images** after Phase 6 with zero upstream dependency.
+
+---
+
+## Risk & Disadvantage Mitigation Matrix
+
+All 5 disadvantages/risks identified for replacing Lima have concrete engineering mitigations built into the 7 phases:
+
+| # | Disadvantage / Risk | Mitigation | Implemented In |
+| --- | --- | --- | --- |
+| 1 | **55-distro image catalog drift** (rolling URLs / rotated SHA-256 checksums) | Weekly automated CI URL & SHA-256 verifier (`.github/workflows/catalog-check.yml`), fallback mirror URLs per manifest entry, and local golden `base.raw` cache so existing users keep provisioning even if an upstream mirror rotates. | Phase 2 & Phase 6 |
+| 2 | **`msl-guest` cross-compilation & libc/distro compatibility** | Build `msl-guest` as a 100% `std`-only Rust static `aarch64-unknown-linux-musl` binary (zero libc/distro dependency — runs identically on glibc `debian`/`ubuntu`/`fedora` and musl `alpine`). Keep automatic fallback to SSH-over-vsock/NAT if `msl-guest` is unavailable or fails to start. | Phase 4 |
+| 3 | **Networking, VPN/DNS changes, IPv6 & `host.docker.internal`** | Host DNS proxy + macOS `SCDynamicStore` watcher so Wi-Fi/VPN switches propagate live without restarting VMs; dual-stack IPv4/IPv6 + TCP/UDP `vsock` port forwarding; automatic `host.docker.internal` & `host.macsl.internal` `/etc/hosts` injection via `cidata` + guest agent. | Phase 3 & Phase 4 |
+| 4 | **Higher QA & real-guest matrix burden** | Two-tier testing: fast mocked unit/protocol tests on every push + automated real-guest live-VM matrix across 4 representative distro archetypes: `debian-13` (glibc/systemd), `alpine-3.25` (musl/OpenRC), `fedora-45` (RPM/SELinux), and `docker` (rootless/containers). | Phase 6 |
+| 5 | **Existing user Lima VM migration safety** | Non-destructive `msl migrate <name>` converts stopped Lima `diffdisk` (QCOW2) → `~/.mac-sl/vz/<name>/disk.raw`, runs a full boot & readiness verification, and leaves the original `~/.mac-sl/vms/<name>/` untouched until the user explicitly confirms deletion. | Phase 6 |
+
+---
+
+## Implementation Phases
+
+### Phase 1 — Backend Abstraction & Dual-Engine Support (Zero User Impact)
+
+**Goal:** Introduce a clean `Backend` boundary in Rust so Lima and Native VZ can coexist safely without breaking any existing VM, spec file, or test.
+
+**Changes**
+- **Spec format (backward-compatible):** Keep the 14-field `.spec` layout readable and append an optional backend field (`lima` | `vz`, defaulting to `lima` for all existing VMs) in `Engine/src/main.rs` and `App/Model.swift`.
+- **Unified backend trait in Rust:** Add `Engine/src/backend.rs` defining `create`, `start`, `stop`, `restart`, `edit`, `clone`, `reset`, `delete`, `status`, `stats`, `exec`, and `shell`.
+  - Implement `LimaBackend` (wraps existing code untouched).
+  - Implement `VzBackend` (delegates to `Engine/src/vz.rs` and `Hypervisor/msl-vz.swift`).
+- **Daemon integration:** Route `Engine/src/daemon.rs` lifecycle state (`Starting → Ready → Stopping → Stopped → Failed`) and duplicate-start coalescing through the backend trait so both engines share identical state reconciliation.
+
+**Verification Gate**
+- `cargo test --offline`, `cargo clippy -- -D warnings`, and `./Tests/test.sh` pass 100% with zero behavior change for existing Lima VMs.
+
+---OK
+
+### Phase 2 — Native Image Catalog, Downloader, Golden Pool & Automated Verifier
+
+**Goal:** Remove dependency on Lima's `templates/*.yaml` and `limactl` image downloading for native VZ VMs while eliminating image-drift risk.
+
+**Changes**
+- **Native catalog manifest:** Add a bundled manifest (e.g., `Engine/src/catalog.rs` or bundled JSON/TSV resource) mapping template IDs to:
+  - Primary ARM64 cloud image URL **plus fallback mirror URLs** per entry
+  - Pinned SHA-256 digest
+  - Per-distro cloud-init snippets
+  - Start with core distros (`debian-13`, `ubuntu-24.04`, `ubuntu-22.04`, `fedora-45`, `alpine-3.25`, `rocky-9`, `docker`, `k3s`); expand to all 55 templates in Phase 6.
+- **Resumable image fetcher:** Reuse and extend `Engine/src/fastpath.rs` (`prefetch_image`) + `Engine/src/sha256.rs` to download into `~/.mac-sl/cache/images/<sha256>/` with mirror failover and `PROGRESS:` output for `App/Activity.swift`.
+- **Instant APFS CoW provisioning & local golden cache:** Use `Engine/src/qcow2.rs` (`unpack_qcow2_to_raw`) once per image into a golden base `base.raw` (kept cached locally so provisioning still works if an upstream mirror rotates), then `clonefile(2)` via `Engine/src/vz.rs` (`prepare_vm_disk_from_qcow2`) so creating a new VM takes **< 50 ms** and uses **0 extra disk space** until written.
+- **Disk resize safety:** Grow sparse `disk.raw` via `set_len` + cloud-init `growpart`/`resize2fs`, strictly preserving the no-shrink rule (`8–512 GiB`).
+- **Risk #1 Mitigation — Weekly automated catalog check:** Add `.github/workflows/catalog-check.yml` (scheduled weekly + manual dispatch) that verifies HTTP reachability and SHA-256 headers for all manifest URLs and fallback mirrors, opening a report before broken links reach users.
+
+**Verification Gate**
+- Unit tests for manifest validation (including fallback mirrors), checksum mismatch rejection, resumable download progress parsing, QCOW2→RAW conversion, and APFS CoW cloning.
+- `catalog-check.yml` validates cleanly and passes on the core native manifest entries.
+
+---OK
+
+### Phase 3 — Native `msl-vz` Hardware Parity (VirtioFS, Networking, Live VPN/DNS Sync, Edit & Pause/Resume)
+
+**Goal:** Give `Hypervisor/msl-vz.swift` full feature parity with Lima's VM hardware configuration and rock-solid host networking.
+
+**Changes**
+- **Shared folders (`VirtioFS`):**
+  - Extend `NativeConfig` in `Hypervisor/msl-vz.swift` with `mounts: [{tag, hostPath, readOnly}]`.
+  - Attach `VZVirtioFileSystemDeviceConfiguration` with `VZSingleDirectoryShare`.
+  - Update `build_cidata_iso` in `Engine/src/vz.rs` to auto-mount shared project folders (`ro` or `rw`) into the guest cleanly.
+- **Networking modes (`internet` vs `private`):**
+  - `internet`: `VZNATNetworkDeviceAttachment` with persistent MAC address (so the guest IP stays stable across restarts) + custom DNS entries written via cloud-init `resolv.conf`/`systemd-resolved`.
+  - `private`: Omit `VZNATNetworkDeviceAttachment` completely (true hardware-level air-gap, stronger than Lima's `ip route del default`!) while keeping host↔guest control alive over `vsock`.
+- **Risk #3 Mitigation — Live VPN/DNS propagation & host aliases:**
+  - Add a lightweight host DNS proxy + macOS `SCDynamicStore` network-change watcher inside `msl-vz` / `msl` so switching Wi-Fi networks or connecting/disconnecting a corporate VPN updates guest DNS resolution live without restarting the VM.
+  - Automatically inject `host.docker.internal` and `host.macsl.internal` into guest `/etc/hosts` (via `cidata` and updated on host network change).
+- **Per-VM resource editing & pause/resume:**
+  - Support updating CPUs (`1–32`), RAM (`1–64 GiB`), disk (`8–512 GiB`, grow-only), Rosetta, nested virt, mounts, DNS, and network mode while stopped.
+  - Expose `msl-vz`'s already-implemented `SIGUSR1` (`saveMachineStateTo` / instant resume) and `SIGUSR2` (memory balloon reclaim) cleanly through `msl`.
+
+**Verification Gate**
+- Live VM check: verify RO mount rejects writes, RW mount syncs files, `private` VM has zero external network interface while still reachable from host, restart retains persistent MAC/files, `host.docker.internal` resolves, and DNS survives a simulated network/resolver change.
+
+---OK
+
+### Phase 4 — Dual-Path Guest Control Plane (SSH-over-vsock Fallback + Static `musl` `msl-guest` Agent)
+
+**Goal:** Replace `limactl shell` and `lima-guestagent` with a fast, zero-SSH-overhead control plane that works on both glibc and musl distros with an automatic SSH fallback.
+
+**Two-Step Safe Design**
+- **Step 4A — SSH over `vsock` / NAT (Immediate Compatibility & Automatic Fallback):**
+  - Generate a per-machine Ed25519 key in `~/.mac-sl/vz/<name>/id_ed25519` (`0600`) and inject the public key via `cidata`.
+  - Expose a local `ssh.config` so `macsl ssh-config <vm>` and **VS Code Remote SSH** keep working identically.
+  - **Risk #2 Mitigation:** If `msl-guest` is unavailable or fails to start on any distro, `msl` transparently falls back to this SSH-over-vsock/NAT path so the VM remains 100% usable.
+- **Step 4B — Lightweight Static Rust Guest Agent (`msl-guest`, ~300–500 KB):**
+  - **Risk #2 Mitigation:** 100% `std`-only Rust cross-compiled once for `aarch64-unknown-linux-musl` (completely static, zero libc or distro package dependencies — runs identically on glibc `debian`/`ubuntu`/`fedora` and musl `alpine`). Injected cleanly via `cidata` / VirtioFS.
+  - Listens on `AF_VSOCK` inside the guest; `msl-vz` bridges `VZVirtioSocketDevice` to `~/.mac-sl/vz/<name>/agent.sock` on macOS.
+  - Handles 4 simple framed RPCs over one multiplexed connection:
+    1. **PTY sessions:** Unlimited concurrent terminal tabs with proper window resize (`SIGWINCH`), `Ctrl+C`, and exact exit codes (used by `App/Terminal.swift` and `macsl shell`).
+    2. **Non-interactive `exec`:** Exact argv passing, stdin/stdout/stderr separation, and exit code propagation (used by `macsl run`, `llm-*`, `desktop-setup`, and `App/AgentPanel.swift`).
+    3. **Risk #3 Mitigation — Dual-stack TCP/UDP Port Forwarding:** Watches `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/udp`, and `/proc/net/udp6` (plus explicit `port-add` rules) and tunnels guest loopback ports to `127.0.0.1:<host_port>` / `[::1]:<host_port>` over `vsock` — keeping reserved ports blocked and resolving port 3000 conflicts across multiple VMs.
+    4. **Health & metrics probe:** Sub-millisecond readiness check (`Ready` only when guest agent responds) and live guest CPU/RAM telemetry.
+
+**Verification Gate**
+- Multi-tab terminal test (3 simultaneous tabs + resize + `Ctrl+C`).
+- `macsl run` exit-code-42 and spaces-in-path tests.
+- Two VMs both serving HTTP on guest port `3000` reachable simultaneously on distinct macOS loopback ports; IPv6 loopback and UDP forwarding sanity checks pass.
+- Forced `msl-guest` disable test confirms automatic fallback to SSH-over-vsock/NAT works cleanly.
+- VS Code Remote SSH reconnects after VM restart.
+- Warm command latency p95 **< 50 ms** (vs ~250 ms target).
+
+---OK
+
+### Phase 5 — Private GUI Desktop, Labs (`macsl-tools`), AI/LLM Lab & Instant APFS Checkpoints
+
+**Goal:** Achieve 100% parity for every MAC-SL feature on the native engine.
+
+**Changes**
+- **GUI Desktop (`App/DesktopDisplay.swift`):**
+  - Keep the existing private loopback Xvnc/desktop tunnel working over `vsock` (zero open LAN ports, session-scoped auth token, works identically in embedded, detached, and full-screen modes).
+  - *Optional upgrade:* Add a native `VZVirtualMachineView` framebuffer option using the `VZVirtioGraphicsDeviceConfiguration` already present in `Hypervisor/msl-vz.swift` for 60 FPS hardware-accelerated Linux desktops with zero VNC encoding overhead.
+- **DevOps & CyberSec Labs (`Engine/src/labs.rs`, `App/LabTools.swift`):**
+  - Run `macsl-tools` (Docker Rootless/Rootful on `debian-13`) on Native VZ so all 248 CLI tools boot in ~3 seconds.
+- **AI / LLM Lab (`App/AILab.swift`):**
+  - Run `ai-llm` (Ollama / vLLM) on Native VZ with `vsock` port forwarding (`11434` / `8000`) and resumable model setup.
+- **Checkpoints (`Engine/src/checkpoint.rs`):**
+  - Replace `limactl clone` with instant APFS `clonefile(2)` of `disk.raw` + `efi-vars.fd` + metadata (~20 ms instead of copying multi-GB disks), preserving distinct machine IDs (`machine-id` regenerated on restore) and port remapping.
+
+**Verification Gate**
+- Private desktop opens, rejects unauthenticated/expired sessions, and survives restart.
+- `macsl-tools` runs sample DevOps + CyberSec tools cleanly.
+- `ai-llm` boots, runs `ollama run`, and drops to bash on `/bye`.
+- Checkpoint restore retains old marker file while original retains new marker file.
+
+---OK
+
+### Phase 6 — Full 55-Template Parity, 4-Archetype Live Matrix, Settings Toggle & Non-Destructive Migration
+
+**Goal:** Support all 55 templates (+ extensible custom images) with full QA coverage and a zero-data-loss migration path for existing Lima users.
+
+**Changes**
+- **Expand native catalog to all 55 templates (19 families):** Pin ARM64 cloud image URLs, fallback mirrors, SHA-256 digests, and cloud-init profiles for all 55 `Distro.all` entries, verified by a CI script checking order/ID parity between Rust and Swift and checked weekly by `catalog-check.yml`. Also expose schema support for future custom ARM64 `.qcow2`/`.img` templates (e.g., Kali Linux ARM64, NixOS ARM64).
+- **Settings toggle:** Add an engine selector in Settings (*Native VZ (Recommended)* vs *Lima (Legacy)*) so any edge case can fall back without data loss.
+- **Risk #5 Mitigation — Non-destructive VM migrator (`msl migrate <name>`):**
+  - Converts a stopped Lima VM (`~/.mac-sl/vms/<name>/diffdisk` QCOW2 → `~/.mac-sl/vz/<name>/disk.raw` via `qcow2.rs`) into `~/.mac-sl/vz/<name>/`.
+  - Boots the migrated VM and verifies guest readiness (`msl-guest` / SSH probe + file check).
+  - Keeps the original Lima VM in `~/.mac-sl/vms/<name>/` intact until the user explicitly confirms deletion.
+- **Risk #4 Mitigation — Two-tier QA & 4-archetype live-VM matrix:**
+  - Fast mocked unit/protocol tests run on every push.
+  - Automated real-guest `./Tests/live-vm.sh` matrix validates 4 representative distro archetypes on Apple Silicon:
+    1. `debian-13` (glibc + systemd)
+    2. `alpine-3.25` (musl + OpenRC)
+    3. `fedora-45` (RPM + SELinux)
+    4. `docker` (rootless containers + port forwarding + `host.docker.internal`)
+  - Includes **20 consecutive stop/start cycles**, measuring cold boot median, warm command p95, idle RAM after 5 min, and disk integrity on forced failure.
+
+**Verification Gate**
+- 20/20 stop/start cycles pass with zero file loss across the live-VM suite.
+- All 4 distro archetypes pass boot, `exec`, PTY, mount, and networking checks.
+- Cached cold boot median **≤ 5 s**, warm command p95 **≤ 50 ms**.
+- `msl migrate` verifies migrated VM readiness while preserving the original Lima VM untouched.
+
+---OK
+
+### Phase 7 — Make Native VZ Default & Retire Lima Bundle
+
+**Goal:** Ship a 100% self-contained, Lima-free `MAC-SL.app` and DMG.
+
+**Changes**
+- Switch default backend for all new machines and labs to `vz`.
+- Remove `.build/vendor/bin/limactl`, `lima-guestagent.Linux-aarch64.gz`, and `runtime/share/lima/` from `Scripts/build.sh` and `MAC-SL.app` (keeping `LIMA_PREFIX` no longer required to build).
+- Remove Lima's minimum macOS version override from `Scripts/build.sh` (true macOS 14.0+ target).
+- Keep `catalog-check.yml` active to guard the 55-template manifest continuously.
+- Update `Tests/test.sh`, `.github/workflows/test.yml`, `README.md`, `AI_CONTEXT.md`, and rebuild `dist/MAC-SL-*.dmg`.
+
+**Verification Gate**
+- Clean build on a Mac **without Homebrew or Lima installed** succeeds offline.
+- `codesign --verify --deep --strict MAC-SL.app`, full CI green, and DMG size drops significantly (~100 MB smaller runtime payload).

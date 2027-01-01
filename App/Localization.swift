@@ -68,7 +68,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     "desktop_environment", "linux_account_optional", "advanced_options",
     "rosetta_title", "nested_title", "start_linux",
     "done", "language", "app_language", "language_hint", "new_machines",
-    "default_resources", "terminal", "text_size", "show_status_bar",
+    "default_resources", "terminal_ai", "terminal", "text_size", "show_status_bar",
     "storage_engine", "vm_engine", "vm_engine_hint", "engine_vz_recommended", "engine_lima_legacy", "virtual_disks", "image_cache", "clear_cache", "clearing",
     "cli_tool", "installed", "not_installed", "reinstall", "install_macsl",
     "restore_defaults", "skip_intro", "back", "continue", "get_started",
@@ -91,6 +91,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
   private static let tables: [AppLanguage: [String: String]] = [
     .en: [
+      "terminal_ai": "VertexAI",
       "new_machine": "New machine",
       "new_machine_subtitle": "Spin up an isolated ARM64 Linux machine on Apple Silicon.",
       "connect_ssh": "Connect SSH",
@@ -226,6 +227,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Clear",
     ],
     .mr: [
+      "terminal_ai": "VertexAI",
       "new_machine": "नवीन मशीन",
       "new_machine_subtitle": "Apple Silicon वर वेगळे ARM64 Linux मशीन सुरू करा.",
       "connect_ssh": "SSH जोडा",
@@ -361,6 +363,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "साफ करा",
     ],
     .hi: [
+      "terminal_ai": "VertexAI",
       "new_machine": "नई मशीन",
       "new_machine_subtitle": "Apple Silicon पर अलग ARM64 Linux मशीन शुरू करें।",
       "connect_ssh": "SSH कनेक्ट करें",
@@ -496,6 +499,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "साफ़ करें",
     ],
     .ja: [
+      "terminal_ai": "VertexAI",
       "new_machine": "新規マシン",
       "new_machine_subtitle": "Apple Silicon上で独立したARM64 Linux環境を起動します。",
       "connect_ssh": "SSH接続",
@@ -631,6 +635,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "クリア",
     ],
     .de: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Neue Maschine",
       "new_machine_subtitle": "Starte eine isolierte ARM64-Linux-Maschine auf Apple Silicon.",
       "connect_ssh": "SSH verbinden",
@@ -766,6 +771,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Leeren",
     ],
     .zh: [
+      "terminal_ai": "VertexAI",
       "new_machine": "新建虚拟机",
       "new_machine_subtitle": "在 Apple Silicon 上启动独立的 ARM64 Linux 环境。",
       "connect_ssh": "连接 SSH",
@@ -901,6 +907,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "清除",
     ],
     .ko: [
+      "terminal_ai": "VertexAI",
       "new_machine": "새 머신",
       "new_machine_subtitle": "Apple Silicon에서 독립된 ARM64 Linux 환경을 실행하세요.",
       "connect_ssh": "SSH 연결",
@@ -1036,6 +1043,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "지우기",
     ],
     .es: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Nueva máquina",
       "new_machine_subtitle": "Inicia una máquina Linux ARM64 aislada en Apple Silicon.",
       "connect_ssh": "Conectar SSH",
@@ -1171,6 +1179,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Limpiar",
     ],
     .fr: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Nouvelle machine",
       "new_machine_subtitle": "Démarrez une machine Linux ARM64 isolée sur Apple Silicon.",
       "connect_ssh": "Connexion SSH",
@@ -1306,6 +1315,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Effacer",
     ],
     .pt: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Nova máquina",
       "new_machine_subtitle": "Inicie uma máquina Linux ARM64 isolada no Apple Silicon.",
       "connect_ssh": "Conectar SSH",
@@ -1441,6 +1451,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Limpar",
     ],
     .ru: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Новая машина",
       "new_machine_subtitle": "Запустите изолированную ARM64 Linux-машину на Apple Silicon.",
       "connect_ssh": "Подключить SSH",
@@ -1576,6 +1587,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
       "clear": "Очистить",
     ],
     .pl: [
+      "terminal_ai": "VertexAI",
       "new_machine": "Nowa maszyna",
       "new_machine_subtitle": "Uruchom odizolowaną maszynę ARM64 Linux na Apple Silicon.",
       "connect_ssh": "Połącz SSH",

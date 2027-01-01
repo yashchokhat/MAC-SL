@@ -20,6 +20,9 @@ struct Console {
   var onOSC: ((String) -> Void)?
   var bytes = [UInt8]()
   var visible = true
+  var promptLine: String {
+    String(screen[y].prefix(x).map(\.glyph).joined().trimmingCharacters(in: .whitespaces))
+  }
   init() { screen = Array(repeating: line, count: rows) }
   mutating func resize(_ w: Int, _ h: Int) {
     guard columns != w || rows != h else { return }
@@ -256,6 +259,41 @@ struct Console {
   }
 }
 
+// A check owns only the bytes between its echoed line and the next shell prompt.
+// Never use the user's existing screen, scrollback or subsequent input as a result.
+struct TerminalObservation {
+  let prompt: String
+  private var output = Console()
+  private var echoed = false
+  private var count = 0
+
+  init(prompt: String, columns: Int) {
+    self.prompt = prompt
+    output.resize(max(160, columns), 24)
+  }
+
+  mutating func consume(_ data: Data) throws -> String? {
+    count += data.count
+    guard count <= 32_768 else { throw AgentIssue("Output too large. Review it in the terminal.") }
+    if !echoed {
+      guard let newline = data.firstIndex(of: 10) else { return nil }
+      echoed = true
+      output.consume(data.dropFirst(data.distance(from: data.startIndex, to: newline) + 1))
+    } else {
+      output.consume(data)
+    }
+    guard output.savedScreen == nil else { throw AgentIssue("Interactive program opened. Check stopped.") }
+    guard output.promptLine == prompt else { return nil }
+    let lines = output.history + output.screen.prefix(output.y)
+    let result = lines.map { $0.map(\.glyph).joined().replacingOccurrences(
+      of: " +$", with: "", options: .regularExpression) }.joined(separator: "\n")
+    let text = String(result.unicodeScalars.filter {
+      $0 == "\n" || (!CharacterSet.controlCharacters.contains($0) && $0.properties.generalCategory != .format)
+    }).trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty ? "(No output)" : String(text.prefix(4000)) + (text.count > 4000 ? "\n[truncated]" : "")
+  }
+}
+
 @MainActor final class Session: ObservableObject, Identifiable {
   let id = UUID(), machine: String, index: Int
   let remote: SSHDestination?
@@ -265,6 +303,47 @@ struct Console {
   var console = Console()
   private var master: FileHandle?, process: Process?
   private var dirty = false
+  private var editingLine = false
+  private var awaitingEcho = false
+  private var observation: TerminalObservation?
+  private var completion: ((Result<String, Error>) -> Void)?
+  private var checkTimeout: Task<Void, Never>?
+  weak var keyboard: KeyboardView?
+
+  var acceptsAgent: Bool {
+    remote == nil && tool == nil && localTitle == nil && customCommand == nil
+  }
+
+  func runApproved(_ check: GuestCheck, machine expected: String,
+                   completion: @escaping (Result<String, Error>) -> Void) throws {
+    guard acceptsAgent, machine == expected, !ended, master != nil, process?.isRunning == true,
+          observation == nil, console.savedScreen == nil, console.visible, !editingLine,
+          !awaitingEcho, console.x < console.columns,
+          console.screen[console.y].dropFirst(console.x).allSatisfy({ $0.glyph == " " }),
+          let last = console.promptLine.last, "$#%❯➜".contains(last)
+    else { throw AgentIssue("Return to an empty Linux shell prompt in this tab, then try again.") }
+    observation = TerminalObservation(prompt: console.promptLine, columns: console.columns)
+    self.completion = completion
+    checkTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(20)) } catch { return }
+      self?.cancelObservation("No matching prompt returned. Check the terminal.")
+    }
+    if let keyboard { keyboard.window?.makeFirstResponder(keyboard) }
+    write(check.command + "\r")
+  }
+
+  private func finishObservation(_ result: Result<String, Error>) {
+    let handler = completion
+    completion = nil
+    observation = nil
+    checkTimeout?.cancel()
+    checkTimeout = nil
+    handler?(result)
+  }
+
+  func cancelObservation(_ reason: String = "Terminal input changed. Output was not shared.") {
+    if observation != nil { finishObservation(.failure(AgentIssue(reason))) }
+  }
   @Published var revision = 0
   @Published var ended = false
   @Published var loadingMessage: String?
@@ -326,6 +405,7 @@ struct Console {
         guard let self, self.process === p else { return }
         self.loadingMessage = nil
         self.ended = true
+        self.cancelObservation("Terminal disconnected.")
       }
     }
     do {
@@ -340,6 +420,12 @@ struct Console {
         DispatchQueue.main.async {
           guard let self, self.master === f else { return }
           self.console.consume(data)
+          if self.awaitingEcho && data.contains(10) { self.awaitingEcho = false }
+          if self.observation != nil {
+            do {
+              if let text = try self.observation?.consume(data) { self.finishObservation(.success(text)) }
+            } catch { self.finishObservation(.failure(error)) }
+          }
           if !self.dirty {
             self.dirty = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
@@ -368,6 +454,9 @@ struct Console {
     if !ended { send("\u{0c}") }
   }
   func disconnect() {
+    cancelObservation("Terminal disconnected.")
+    editingLine = false
+    awaitingEcho = false
     master?.readabilityHandler = nil
     master = nil
     if process?.isRunning == true { process?.terminate() }
@@ -375,6 +464,14 @@ struct Console {
   }
   private let writes = DispatchQueue(label: "macsl.pty.write")
   func send(_ text: String) {
+    cancelObservation()
+    if !text.isEmpty {
+      awaitingEcho = text.hasSuffix("\r") || text.hasSuffix("\n") || text.hasSuffix("\u{03}")
+      editingLine = !awaitingEcho && !text.hasSuffix("\u{15}") && text != "\u{0c}"
+    }
+    write(text)
+  }
+  private func write(_ text: String) {
     guard let h = master, !ended else { return }
     writes.async { try? h.write(contentsOf: Data(text.utf8)) }
   }
@@ -464,6 +561,7 @@ struct ConsoleView: NSViewRepresentable {
     let scroll = NSScrollView()
     let view = KeyboardView()
     view.session = session
+    session.keyboard = view
     view.drawsBackground = false
     view.isEditable = false
     view.isSelectable = true
@@ -534,7 +632,7 @@ struct TerminalPane: View {
           Button("Reconnect") { session.connect() }.padding(8).glass(10)
         }
       }
-    }.padding(16).background(Color.black.opacity(0.66), in: RoundedRectangle(cornerRadius: 15))
-      .glass(15, 0.02)
+    }.padding(16).background(Color.black, in: RoundedRectangle(cornerRadius: 15))
+      .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.12)).allowsHitTesting(false))
   }
 }

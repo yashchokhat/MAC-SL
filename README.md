@@ -366,6 +366,26 @@ Every Linux family appears immediately in **New machine** (`All` selected by def
 - **Hardened Remote SSH (`⇧⌘S`)** — Full-page SSH workspace enforcing `StrictHostKeyChecking=ask`, `ConnectTimeout=15`, `ForwardAgent=no`, `ClearAllForwardings=yes`, and `PermitLocalCommand=no`.
 - **VS Code Remote SSH** — Full-page preview and safe apply for `Host macsl-<name>` in `~/.ssh/config` without touching existing aliases or keys.
 
+### VertexAI
+
+1. In **Settings**, turn on **VertexAI**. Choose a Gemini model and save a [Gemini API key](https://aistudio.google.com/apikey) in macOS Keychain.
+2. Select **Install runtime**. This optional step needs Python 3.11–3.14 (Homebrew, python.org or an Apple Silicon uv installation) and access to PyPI. MAC-SL creates a private virtual environment under `~/.mac-sl/assistant/runtime` and tests LangChain and LangGraph locally. **Test connection** sends a short sample request to Gemini.
+3. Click the animated orb inside the Linux terminal. VertexAI opens in a separate pane beside the shell. Ask a question or choose **Review machine health**.
+4. Review each command under the terminal. Press Return or click **Run** to approve it, or Escape to dismiss it. Results stay private until you approve sharing.
+5. For supported numeric checks, **Send this reading to Gemini once** authorizes one parsed summary when the command finishes. The next check starts unchecked. Other output requires review. Choose **Share once** or **Keep private**.
+
+Saved command outputs stay visible in local history but are excluded from later questions. Earlier assistant messages can include summaries of findings.
+
+Gemini receives the guest configuration, up to 16 recent messages and results you explicitly share. Your Mac connects to Gemini even for a private guest. API charges may apply. Keep secrets out of messages. Local chat files are plain JSON under `~/.mac-sl/assistant/history` with owner-only permissions. Turning off VertexAI hides it and keeps saved data.
+
+**Agent** offers 28 built-in diagnostics. The terminal icon inserts a single command. **Tasks** offers machine health, Docker, disk usage and developer tool checks. Send a task to review its first command. Gemini uses each shared result to decide whether to stop or propose a follow-up. **Ask** disables command proposals. Neither mode executes arbitrary shell text.
+
+The agent can request up to six distinct read-only checks per question in the active machine terminal. The app sends only predefined commands to that tab. Linux prompts stay in the terminal. Use a clean shell prompt and review the preview before sharing, as concurrent terminal output can appear there. Typing or switching tabs stops capture. Closing the assistant stops observation but leaves an already submitted Linux command alone. Use Ctrl+C in the shell to interrupt it. Custom prompts may prevent automatic capture. External SSH, custom commands, lab tool tabs and graphical desktops have no assistant panel.
+
+Type `@` or click the mention button to reference VertexAI, the active VM or a Linux topic. Use the arrow keys and Return or Tab to choose a suggestion, Escape to dismiss, and Shift+Return for a new line. Mentions add text only. They never authorize commands or result sharing.
+
+The mention field and thinking indicator adapt Saivion Hayes’ wave orb. Its terms are included in [NOTICE](NOTICE).
+
 ### macOS Top Menu Bar Companion & Live Telemetry
 
 Monitor total **Live RSS RAM**, **Active vCPUs**, **Allocated RAM**, and **Memory Pressure** directly from the macOS menu bar (`App/MenuBar.swift`) — click any running VM to jump straight into its terminal tab.
