@@ -1,7 +1,10 @@
-// MAC-SL's process boundary. Only known templates and validated arguments reach Lima.
+// MAC-SL's process boundary. Only known templates and validated arguments reach Lima or VZ.
+mod backend;
+mod catalog;
 mod checkpoint;
 mod daemon;
 mod fastpath;
+mod guest_client;
 mod labs;
 mod qcow2;
 mod sha256;
@@ -130,7 +133,7 @@ homebrew-linux\n\
 experimental/u7s\n";
 const DESKTOPS: &[&str] = &["xfce", "gnome", "kde"];
 const SHELLS: &[&str] = &["default", "/bin/bash", "/bin/zsh", "/bin/sh"];
-const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | host-llm-status ollama|vllm | host-llm-install ollama|vllm | host-llm-start ollama|vllm [MODEL] | host-llm-stop ollama|vllm | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | llm-setup NAME ollama|vllm [MODEL] | llm-status NAME ollama|vllm | llm-models NAME ollama|vllm | llm-pull NAME ollama|vllm MODEL | llm-rm NAME ollama|vllm MODEL | llm-prompt NAME ollama|vllm MODEL | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED] | vz-run NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
+const USAGE: &str = "msl list | status NAME | default [NAME] | run [NAME] -- CMD... | ssh-config NAME [--apply] | install-cli | cli-status | host-resources | host-llm-status ollama|vllm | host-llm-install ollama|vllm | host-llm-start ollama|vllm [MODEL] | host-llm-stop ollama|vllm | lab presets|preview|apply|export ... | checkpoint create|list|restore|delete ... | project-get NAME | project-set NAME none|ro|rw [PATH] | ports NAME | port-add NAME GUEST_PORT [HOST_PORT] | port-remove NAME GUEST_PORT | create NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]]] | edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED MOUNT [SHELL SSH_PORT DNS [GUI [DESKTOP [NETWORK]]]] | clone OLD NEW | reset NAME --confirm NAME | start NAME | stop NAME | restart NAME | delete NAME --confirm NAME | desktop-setup NAME [DESKTOP] [USERNAME] | desktop-session NAME | desktop-repair NAME | llm-setup NAME ollama|vllm [MODEL] | llm-status NAME ollama|vllm | llm-models NAME ollama|vllm | llm-pull NAME ollama|vllm MODEL | llm-rm NAME ollama|vllm MODEL | llm-prompt NAME ollama|vllm MODEL | shell [NAME] [COMMAND ...] | ssh HOST USER PORT | stats [NAME] | prefetch NAME | vz-check | vz-catalog | vz-fetch TEMPLATE | vz-init NAME TEMPLATE CPUS RAM_GIB DISK_GIB [ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]]] | vz-edit NAME CPUS RAM_GIB DISK_GIB ROSETTA NESTED [GUI [NETWORK [DNS [MOUNT_MODE [MOUNT_PATH]]]]] | vz-run NAME | vz-resume NAME | vz-ping NAME | vz-exec NAME -- CMD... | vz-shell NAME [CMD...] | vz-ports NAME | vz-console NAME | vz-snapshot OLD NEW | vz-unpack QCOW2 RAW [SIZE_GIB] | vz-prepare NAME QCOW2 | vz-pause NAME | vz-reclaim NAME | vz-stop NAME | daemon | query CMD | info | prune | catalog";
 type Result<T> = std::result::Result<T, String>;
 
 fn valid(name: &str) -> bool {
@@ -181,9 +184,17 @@ fn which_in_path(binary: &str) -> Option<String> {
     None
 }
 
-/// Fast-path guest `sh -s`: uses direct OpenSSH (~35ms) when `ssh.config` is present
-/// and falls back cleanly to bundled `limactl shell` otherwise.
-fn guest_sh_command(bin: &Path, home: &Path, name: &str) -> Command {
+/// Fast-path guest `sh -s`: routes native VZ machines through `msl vz-exec` (`msl-guest` vsock
+/// with automatic SSH fallback) and Lima machines through direct OpenSSH (~35ms) or `limactl`.
+fn guest_sh_command(root: &Path, bin: &Path, home: &Path, name: &str) -> Command {
+    if backend::BackendKind::from_spec_file(root, name) == backend::BackendKind::Vz
+        || root.join("vz").join(name).join("config.json").is_file()
+    {
+        let exe = env::current_exe().unwrap_or_else(|_| bin.to_path_buf());
+        let mut cmd = Command::new(exe);
+        cmd.args(["vz-exec", name, "--", "sh", "-s"]);
+        return cmd;
+    }
     if let Some(ssh) =
         fastpath::direct_ssh_command(&home.join(name), name, &["sh".into(), "-s".into()], false)
     {
@@ -1132,7 +1143,9 @@ fi
                     .mode(0o700)
                     .create(&home)
                     .map_err(|e| e.to_string())?;
-                if !verify_stopped(&bin, &home, &a[2])? {
+                if backend::BackendKind::from_spec_file(&root, &a[2]) == backend::BackendKind::Lima
+                    && !verify_stopped(&bin, &home, &a[2])?
+                {
                     return Err("Stop the machine before creating a checkpoint.".into());
                 }
                 let meta = checkpoint::create_checkpoint(
@@ -1258,15 +1271,22 @@ fi
         } else {
             return Err(USAGE.into());
         };
-        let vm_dir = home.join(&name);
-        if !vm_dir.join("lima.yaml").is_file() {
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe_dir = exe.parent().unwrap();
+        let ctx = backend::BackendContext::new(
+            &root,
+            &home,
+            &exe_dir.join("limactl"),
+            &exe_dir.join("msl-vz"),
+        );
+        let backend = ctx.for_machine(&name);
+        if !backend.exists(&ctx, &name) {
             return Err(format!("Machine '{name}' does not exist."));
         }
         // Auto-start stopped VM through the same readiness check
         let (st, _) = daemon::reconcile_status(&root, &home, &name);
         if st != daemon::LifecycleState::Ready {
-            let exe = env::current_exe().map_err(|e| e.to_string())?;
-            let status = Command::new(exe)
+            let status = Command::new(&exe)
                 .args(["start", &name])
                 .status()
                 .map_err(|e| e.to_string())?;
@@ -1274,21 +1294,7 @@ fi
                 return Err(format!("Could not start '{name}'."));
             }
         }
-        let remote_cmdline = workflow::build_remote_argv(cmd_args);
-        if let Some(mut ssh_cmd) = fastpath::direct_ssh_command(&vm_dir, &name, cmd_args, false) {
-            let status = ssh_cmd.status().map_err(|e| e.to_string())?;
-            std::process::exit(status.code().unwrap_or(1));
-        }
-        let exe = env::current_exe().map_err(|e| e.to_string())?;
-        let bin = exe.parent().unwrap().join("limactl");
-        let status = Command::new(bin)
-            .env("LIMA_HOME", &home)
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env_remove("LIMA_TEMPLATES_PATH")
-            .env_remove("SSH")
-            .args(["shell", &name, "--", "sh", "-c", &remote_cmdline])
-            .status()
-            .map_err(|e| e.to_string())?;
+        let status = backend.exec(&ctx, &name, cmd_args)?;
         std::process::exit(status.code().unwrap_or(1));
     }
     if op == "shell" && a.len() == 1 {
@@ -1324,12 +1330,35 @@ fi
         return Ok(());
     }
     if op == "vz-init" {
-        if !(a.len() == 6 || a.len() == 8) || !valid(&a[1]) || !DISTROS.contains(&a[2].as_str()) {
+        if !(a.len() == 6 || (8..=13).contains(&a.len()))
+            || !valid(&a[1])
+            || !DISTROS.contains(&a[2].as_str())
+        {
             return Err(USAGE.into());
         }
         let (cpus, ram, disk) = check_resources(&a[3], &a[4], &a[5])?;
         let rosetta = a.get(6).map(String::as_str) == Some("1");
         let nested = a.get(7).map(String::as_str) == Some("1");
+        let gui = a.get(8).map(String::as_str) == Some("1");
+        let network = a.get(9).map(String::as_str).unwrap_or("internet");
+        let dns = a.get(10).map(String::as_str).unwrap_or("auto");
+        let mut mounts = Vec::new();
+        if let Some(mode) = a.get(11).map(String::as_str) {
+            if mode == "ro" || mode == "rw" {
+                let host_path = a
+                    .get(12)
+                    .map(String::as_str)
+                    .ok_or("Provide a host folder path for the shared mount.")?;
+                mounts.push(vz::VzMount {
+                    tag: "project".into(),
+                    host_path: host_path.to_string(),
+                    guest_path: "/mnt/project".into(),
+                    read_only: mode == "ro",
+                });
+            } else if mode != "none" {
+                return Err("Mount mode must be 'none', 'ro', or 'rw'.".into());
+            }
+        }
         let vz_root = root.join("vz");
         return vz::init_native_vm(
             &vz_root,
@@ -1341,10 +1370,64 @@ fi
                 disk_gib: disk,
                 rosetta,
                 nested,
+                gui,
+                network,
+                dns,
+                mounts: &mounts,
             },
         );
     }
-    if op == "vz-run" {
+    if op == "vz-edit" {
+        if !(6..=12).contains(&a.len()) || !valid(&a[1]) {
+            return Err(USAGE.into());
+        }
+        let (cpus, ram, disk) = check_resources(&a[2], &a[3], &a[4])?;
+        let rosetta = a[5] == "1";
+        let nested = a.get(6).map(String::as_str) == Some("1");
+        let gui = a.get(7).map(String::as_str) == Some("1");
+        let network = a.get(8).map(String::as_str).unwrap_or("internet");
+        let dns = a.get(9).map(String::as_str).unwrap_or("auto");
+        let mut mounts = Vec::new();
+        if let Some(mode) = a.get(10).map(String::as_str) {
+            if mode == "ro" || mode == "rw" {
+                let host_path = a
+                    .get(11)
+                    .map(String::as_str)
+                    .ok_or("Provide a host folder path for the shared mount.")?;
+                mounts.push(vz::VzMount {
+                    tag: "project".into(),
+                    host_path: host_path.to_string(),
+                    guest_path: "/mnt/project".into(),
+                    read_only: mode == "ro",
+                });
+            } else if mode != "none" {
+                return Err("Mount mode must be 'none', 'ro', or 'rw'.".into());
+            }
+        }
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe_dir = exe.parent().unwrap();
+        let ctx = backend::BackendContext::new(
+            &root,
+            &home,
+            &exe_dir.join("limactl"),
+            &exe_dir.join("msl-vz"),
+        );
+        let req = backend::EditRequest {
+            name: &a[1],
+            cpus,
+            ram_gib: ram,
+            disk_gib: disk,
+            rosetta,
+            nested,
+            gui,
+            network,
+            dns,
+            mounts: &mounts,
+            lima_args: &[],
+        };
+        return backend::VmBackend::edit(&backend::VzBackend, &ctx, &req);
+    }
+    if op == "vz-run" || op == "vz-resume" {
         let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
         let exe = env::current_exe().map_err(|e| e.to_string())?;
         let runner = exe.parent().unwrap().join("msl-vz");
@@ -1353,6 +1436,57 @@ fi
             return Err("Native VZ machine not found. Run `msl vz-init` first.".into());
         }
         return vz::spawn_vz_runner(&runner, &vm_dir);
+    }
+    if op == "vz-ping" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let sock = root.join("vz").join(name).join("agent.sock");
+        let h = guest_client::ping(&sock, std::time::Duration::from_secs(3))?;
+        println!(
+            "ok\t{}\t{}\t{}\t{}\t{}",
+            h.uptime_ms, h.mem_total_kb, h.mem_avail_kb, h.load1, h.cpus
+        );
+        return Ok(());
+    }
+    if op == "vz-ports" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let sock = root.join("vz").join(name).join("agent.sock");
+        for (proto, port) in guest_client::list_ports(&sock)? {
+            println!("{proto}\t{port}");
+        }
+        return Ok(());
+    }
+    if op == "vz-exec" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let sep = a
+            .iter()
+            .position(|x| x == "--")
+            .ok_or("Usage: msl vz-exec NAME -- <COMMAND...>")?;
+        let cmd_args = &a[sep + 1..];
+        if cmd_args.is_empty() {
+            return Err("Provide a command after '--'.".into());
+        }
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe_dir = exe.parent().unwrap();
+        let ctx = backend::BackendContext::new(
+            &root,
+            &home,
+            &exe_dir.join("limactl"),
+            &exe_dir.join("msl-vz"),
+        );
+        let status = backend::VmBackend::exec(&backend::VzBackend, &ctx, name, cmd_args)?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    if op == "vz-shell" {
+        let name = a.get(1).filter(|v| valid(v)).ok_or(USAGE)?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe_dir = exe.parent().unwrap();
+        let ctx = backend::BackendContext::new(
+            &root,
+            &home,
+            &exe_dir.join("limactl"),
+            &exe_dir.join("msl-vz"),
+        );
+        return backend::VmBackend::shell(&backend::VzBackend, &ctx, name, &a[2..], true);
     }
     if op == "stats" && a.len() == 1 {
         use io::Write;
@@ -1413,6 +1547,22 @@ fi
         println!("UNPACKED\t{size}");
         return Ok(());
     }
+    if op == "vz-catalog" {
+        print!("{}", catalog::dump_manifest_tsv());
+        return Ok(());
+    }
+    if op == "vz-fetch" {
+        if a.len() != 2 {
+            return Err(USAGE.into());
+        }
+        let entry = catalog::lookup(&a[1])
+            .ok_or_else(|| format!("Template '{}' is not yet in the native VZ catalog.", a[1]))?;
+        let image_path = fastpath::fetch_native_image(&root, entry)?;
+        let base_raw = image_path.with_file_name("base.raw");
+        let size = vz::ensure_golden_base_raw(&image_path, &base_raw)?;
+        println!("GOLDEN_READY\t{}\t{size}", entry.id);
+        return Ok(());
+    }
     if op == "vz-prepare" {
         if a.len() != 3 || !valid(&a[1]) {
             return Err(USAGE.into());
@@ -1450,10 +1600,13 @@ fi
         .create(&home)
         .map_err(|e| e.to_string())?;
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let bin = exe.parent().unwrap().join("limactl");
+    let exe_dir = exe.parent().unwrap();
+    let bin = exe_dir.join("limactl");
+    let vz_bin = exe_dir.join("msl-vz");
     if !bin.is_file() {
         return Err("The bundled Linux runtime is missing. Rebuild MAC-SL.".into());
     }
+    let ctx = backend::BackendContext::new(&root, &home, &bin, &vz_bin);
     let mut cmd = Command::new(&bin);
     cmd.env("LIMA_HOME", &home)
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -1470,7 +1623,6 @@ fi
             "create" => {
                 let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
                 let (args, extra) = config(&a[1..], &user_home)?;
-                cmd.args(args);
                 if yaml.exists() {
                     return Err("An environment already uses this name.".into());
                 }
@@ -1504,13 +1656,26 @@ fi
                     extra.network
                 )
                 .map_err(|e| e.to_string())?;
-                let status = cmd.status();
+                let backend = ctx.backend(backend::BackendKind::Lima);
+                let create_req = backend::CreateRequest {
+                    name,
+                    template: &a[2],
+                    cpus: a[3].parse().unwrap_or(2),
+                    ram_gib: a[4].parse().unwrap_or(2),
+                    disk_gib: a[5].parse().unwrap_or(24),
+                    rosetta: extra.rosetta == "1",
+                    nested: extra.nested == "1",
+                    gui: extra.gui == "1",
+                    network: extra.network,
+                    dns: &extra.dns,
+                    mounts: &[],
+                    lima_args: &args,
+                };
+                let res = backend.create(&ctx, &create_req);
                 if !yaml.exists() {
                     let _ = fs::remove_file(spec);
                 }
-                if !status.map_err(|e| e.to_string())?.success() {
-                    return Err("Linux setup failed.".into());
-                }
+                res?;
                 if extra.network == "private" && yaml.is_file() && !yaml.is_symlink() {
                     let priv_block = "\nprovision:\n- mode: system\n  script: |\n    #!/bin/sh\n    ip route del default 2>/dev/null || true\n    ip -6 route del default 2>/dev/null || true\n";
                     if let Ok(existing_yaml) = fs::read_to_string(&yaml) {
@@ -1524,6 +1689,7 @@ fi
             "edit" => {
                 let user_home = env::var("HOME").map_err(|_| "No home folder".to_string())?;
                 let (args, new_disk, extra) = edit_args(&a[1..], &user_home)?;
+                let backend = ctx.for_machine(name);
                 if !spec.is_file()
                     || !yaml.is_file()
                     || spec.is_symlink()
@@ -1546,10 +1712,6 @@ fi
                 if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before editing its resources.".into());
                 }
-                let status = cmd.args(args).status().map_err(|e| e.to_string())?;
-                if !status.success() {
-                    return Err("Could not update machine settings.".into());
-                }
                 let gui_flag = if a.len() >= 12 {
                     extra.gui
                 } else if parts.get(10) == Some(&"1") {
@@ -1557,6 +1719,20 @@ fi
                 } else {
                     "0"
                 };
+                let edit_req = backend::EditRequest {
+                    name,
+                    cpus: a[2].parse().unwrap_or(2),
+                    ram_gib: a[3].parse().unwrap_or(2),
+                    disk_gib: new_disk,
+                    rosetta: extra.rosetta == "1",
+                    nested: extra.nested == "1",
+                    gui: gui_flag == "1",
+                    network: extra.network,
+                    dns: &extra.dns,
+                    mounts: &[],
+                    lima_args: &args,
+                };
+                backend.edit(&ctx, &edit_req)?;
                 let gui_port = if gui_flag == "1" {
                     gui_port_for(name)
                 } else {
@@ -1580,8 +1756,13 @@ fi
                 } else {
                     "internet"
                 };
+                let backend_suffix = if backend.kind() == backend::BackendKind::Vz {
+                    format!("\t{}", backend.kind().as_str())
+                } else {
+                    String::new()
+                };
                 let updated = format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}\n",
                     parts[0],
                     a[2],
                     a[3],
@@ -1595,7 +1776,8 @@ fi
                     gui_flag,
                     gui_port,
                     desktop_val,
-                    net_val
+                    net_val,
+                    backend_suffix
                 );
                 fs::write(&spec, updated).map_err(|e| e.to_string())?;
                 return Ok(());
@@ -1620,13 +1802,8 @@ fi
                 if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before cloning it.".into());
                 }
-                let status = cmd
-                    .args(["clone", "-y", name, target_name])
-                    .status()
-                    .map_err(|e| e.to_string())?;
-                if !status.success() {
-                    return Err("Could not clone the machine.".into());
-                }
+                let backend = ctx.for_machine(name);
+                backend.clone_vm(&ctx, name, target_name)?;
                 fs::copy(&spec, &target_spec).map_err(|e| e.to_string())?;
                 return Ok(());
             }
@@ -1644,13 +1821,8 @@ fi
                 if !verify_stopped(&bin, &home, name)? {
                     return Err("Stop the machine before factory resetting it.".into());
                 }
-                let status = cmd
-                    .args(["factory-reset", "-y", name])
-                    .status()
-                    .map_err(|e| e.to_string())?;
-                if !status.success() {
-                    return Err("Factory reset failed.".into());
-                }
+                let backend = ctx.for_machine(name);
+                backend.reset(&ctx, name)?;
                 return Ok(());
             }
             "status" if a.len() == 2 => {
@@ -1670,35 +1842,14 @@ fi
                 if let Some(res) = daemon::try_lifecycle(&root, op, name) {
                     return res;
                 }
-                let vm_dir = home.join(name);
-                if !yaml.is_file() || yaml.is_symlink() {
+                let backend = ctx.for_machine(name);
+                if !backend.exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 return with_vm_lock(&root, name, || {
-                    let run_sub = |sub: &str| -> Result<()> {
-                        let out = Command::new(&bin)
-                            .env("LIMA_HOME", &home)
-                            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                            .env_remove("LIMA_TEMPLATES_PATH")
-                            .env_remove("SSH")
-                            .current_dir(&root)
-                            .args([sub, "-y", name])
-                            .output()
-                            .map_err(|e| e.to_string())?;
-                        if !out.status.success() {
-                            let err =
-                                daemon::sanitize_diagnostic(&String::from_utf8_lossy(&out.stderr));
-                            return Err(if err.is_empty() {
-                                format!("Failed to {sub} machine.")
-                            } else {
-                                err
-                            });
-                        }
-                        Ok(())
-                    };
                     if op == "stop" {
                         daemon::save_state(&root, name, daemon::LifecycleState::Stopping, "");
-                        let res = run_sub("stop");
+                        let res = backend.stop(&ctx, name);
                         match &res {
                             Ok(()) => {
                                 daemon::save_state(&root, name, daemon::LifecycleState::Stopped, "")
@@ -1710,21 +1861,23 @@ fi
                         return res;
                     }
                     if op == "restart" {
-                        let (st, _) = daemon::reconcile_status(&root, &home, name);
-                        if st != daemon::LifecycleState::Stopped
-                            && st != daemon::LifecycleState::Failed
-                        {
-                            daemon::save_state(&root, name, daemon::LifecycleState::Stopping, "");
-                            run_sub("stop")?;
+                        daemon::save_state(&root, name, daemon::LifecycleState::Starting, "");
+                        let res = backend.restart(&ctx, name).and_then(|()| {
+                            backend.wait_ready(&ctx, name, std::time::Duration::from_secs(60))
+                        });
+                        match &res {
+                            Ok(()) => {
+                                daemon::save_state(&root, name, daemon::LifecycleState::Ready, "")
+                            }
+                            Err(e) => {
+                                daemon::save_state(&root, name, daemon::LifecycleState::Failed, e)
+                            }
                         }
+                        return res;
                     }
                     daemon::save_state(&root, name, daemon::LifecycleState::Starting, "");
-                    let res = run_sub("start").and_then(|()| {
-                        daemon::wait_for_guest_ready(
-                            &vm_dir,
-                            name,
-                            std::time::Duration::from_secs(60),
-                        )
+                    let res = backend.start(&ctx, name).and_then(|()| {
+                        backend.wait_ready(&ctx, name, std::time::Duration::from_secs(60))
                     });
                     match &res {
                         Ok(()) => {
@@ -1741,6 +1894,7 @@ fi
                 if a.len() != 4 || a[2] != "--confirm" || &a[3] != name {
                     return Err("Type the exact machine name to confirm deletion.".into());
                 }
+                let backend = ctx.for_machine(name);
                 if !spec.is_file()
                     || !yaml.is_file()
                     || spec.is_symlink()
@@ -1751,15 +1905,7 @@ fi
                 if !verify_stopped(&bin, &home, name)? {
                     return Err("The machine must be stopped before it can be deleted. Refresh its status and try again.".into());
                 }
-                let result = cmd
-                    .args(["delete", "-y", name])
-                    .status()
-                    .map_err(|e| e.to_string())?;
-                if !result.success() || home.join(name).exists() {
-                    return Err(
-                        "Lima could not remove the machine. Its profile was retained.".into(),
-                    );
-                }
+                backend.delete(&ctx, name)?;
                 fs::remove_file(spec)
                     .map_err(|e| format!("Machine removed, but profile cleanup failed: {e}"))?;
                 daemon::clear_state(&root, name);
@@ -1807,7 +1953,7 @@ fi
                 return Ok(());
             }
             "desktop-repair" if a.len() == 2 => {
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 let stripped = strip_legacy_gui_port_forward(&yaml)?;
@@ -1836,11 +1982,15 @@ fi
                 use io::{Read, Write};
                 use std::net::TcpListener;
                 use std::process::Stdio;
-                let vm_dir = home.join(name);
-                if !yaml.is_file() || yaml.is_symlink() {
+                let backend = ctx.for_machine(name);
+                let is_vz = backend.kind() == backend::BackendKind::Vz;
+                let vm_dir = backend.vm_dir(&ctx, name);
+                if !backend.exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
-                if !vm_dir.join("ssh.config").is_file() {
+                let use_vsock =
+                    is_vz && vm_dir.join("agent.sock").exists() && !guest_client::is_disabled();
+                if !use_vsock && !vm_dir.join("ssh.config").is_file() {
                     return Err(
                         "Start the machine before opening a private desktop session.".into(),
                     );
@@ -1871,7 +2021,7 @@ sudo chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.vnc/macsl.passwd"
 sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
 "#;
                 let apply_pass = |pw: &str| -> Result<()> {
-                    let mut c = guest_sh_command(&bin, &home, name);
+                    let mut c = guest_sh_command(&root, &bin, &home, name);
                     c.current_dir(&root)
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
@@ -1897,6 +2047,29 @@ sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
                     Ok(())
                 };
                 apply_pass(&pass)?;
+
+                if use_vsock {
+                    let listener = TcpListener::bind("127.0.0.1:0")
+                        .map_err(|e| format!("Cannot allocate local tunnel port: {e}"))?;
+                    let local_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let stop_t = stop.clone();
+                    let agent_sock = vm_dir.join("agent.sock");
+                    let relay = std::thread::spawn(move || {
+                        guest_client::run_vsock_desktop_tunnel(&agent_sock, listener, stop_t);
+                    });
+                    println!("SESSION\t{local_port}\t{pass}");
+                    let _ = io::stdout().flush();
+
+                    let mut buf = [0u8; 1];
+                    let _ = io::stdin().read(&mut buf);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let _ = relay.join();
+                    if let Ok(discard) = random_session_password() {
+                        let _ = apply_pass(&discard);
+                    }
+                    return Ok(());
+                }
 
                 let local_port = {
                     let listener = TcpListener::bind("127.0.0.1:0")
@@ -1972,10 +2145,13 @@ sudo chmod 0600 "$TARGET_HOME/.vnc/macsl.passwd"
             "desktop-setup" if (2..=4).contains(&a.len()) => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                let backend = ctx.for_machine(name);
+                if !backend.exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
-                if verify_stopped(&bin, &home, name)? {
+                if backend.status(&ctx, name) != Some("Running")
+                    && verify_stopped(&bin, &home, name)?
+                {
                     return Err("Start the machine before launching the Linux desktop.".into());
                 }
                 let default_de = fs::read_to_string(&spec)
@@ -2257,7 +2433,7 @@ if [ "$READY" != "1" ]; then
 fi
 echo DESKTOP_READY
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Desktop setup failed: {e}"))?;
@@ -2276,10 +2452,13 @@ echo DESKTOP_READY
             "llm-setup" if (3..=4).contains(&a.len()) => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                let backend = ctx.for_machine(name);
+                if !backend.exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
-                if verify_stopped(&bin, &home, name)? {
+                if backend.status(&ctx, name) != Some("Running")
+                    && verify_stopped(&bin, &home, name)?
+                {
                     return Err("Start the AI/LLM machine before installing a provider.".into());
                 }
                 let provider = parse_llm_provider(&a[2])?;
@@ -2515,7 +2694,7 @@ EOF
   echo LLM_READY_VLLM
 fi
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("LLM setup failed: {e}"))?;
@@ -2532,7 +2711,7 @@ fi
             "llm-status" if a.len() == 3 => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 let provider = parse_llm_provider(&a[2])?;
@@ -2558,7 +2737,7 @@ else
   printf '%s\t%s\t8000\thttp://127.0.0.1:8000/v1\n' "$INST" "$RUN"
 fi
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("LLM status check failed: {e}"))?;
@@ -2577,7 +2756,7 @@ fi
             "llm-models" if a.len() == 3 => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 let provider = parse_llm_provider(&a[2])?;
@@ -2609,7 +2788,7 @@ except Exception:
     pass
 PY
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Could not list LLM models: {e}"))?;
@@ -2628,7 +2807,7 @@ PY
             "llm-pull" if a.len() == 4 => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 if verify_stopped(&bin, &home, name)? {
@@ -2654,7 +2833,7 @@ else
   fi
 fi
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Model pull failed: {e}"))?;
@@ -2673,7 +2852,7 @@ fi
             "llm-rm" if a.len() == 4 => {
                 use io::Write;
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 if verify_stopped(&bin, &home, name)? {
@@ -2686,7 +2865,7 @@ fi
                 }
                 let header = format!("LLM_MODEL={}\n", sh_quote(model));
                 let script = "set -e\nollama rm \"$LLM_MODEL\"\n";
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Model remove failed: {e}"))?;
@@ -2705,7 +2884,7 @@ fi
             "llm-prompt" if a.len() == 4 => {
                 use io::{Read, Write};
                 use std::process::Stdio;
-                if !yaml.is_file() || yaml.is_symlink() {
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 if verify_stopped(&bin, &home, name)? {
@@ -2768,7 +2947,7 @@ except Exception as e:
     raise SystemExit(1)
 PY
 "#;
-                let mut child = guest_sh_command(&bin, &home, name)
+                let mut child = guest_sh_command(&root, &bin, &home, name)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|e| format!("Prompt execution failed: {e}"))?;
@@ -2785,7 +2964,8 @@ PY
                 return Ok(());
             }
             "stats" if a.len() == 2 => {
-                if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&home.join(name)) {
+                let backend = ctx.for_machine(name);
+                if let Some((pid, rss, cpu_ns, threads)) = backend.stats(&ctx, name) {
                     println!("{pid}\t{rss}\t{cpu_ns}\t{threads}");
                 } else {
                     println!("stopped");
@@ -2793,28 +2973,39 @@ PY
                 return Ok(());
             }
             "prefetch" if a.len() == 2 => {
-                if !yaml.is_file() || yaml.is_symlink() {
+                let backend = ctx.for_machine(name);
+                if backend.kind() == backend::BackendKind::Vz {
+                    let spec_text = fs::read_to_string(&spec).unwrap_or_default();
+                    let template = spec_text.trim().split('\t').next().unwrap_or("debian-13");
+                    let entry = catalog::lookup(template).ok_or_else(|| {
+                        format!("Template '{template}' is not yet in the native VZ catalog.")
+                    })?;
+                    let image_path = fastpath::fetch_native_image(&root, entry)?;
+                    let base_raw = image_path.with_file_name("base.raw");
+                    vz::ensure_golden_base_raw(&image_path, &base_raw)?;
+                    let vz_dir = root.join("vz").join(name);
+                    let disk_raw = vz_dir.join("disk.raw");
+                    if disk_raw.exists() {
+                        let _ = fs::remove_file(&disk_raw);
+                    }
+                    vz::clone_or_copy(&base_raw, &disk_raw)?;
+                    if let Ok(cfg_text) = fs::read_to_string(vz_dir.join("config.json")) {
+                        if let Some(gib) = vz::parse_config_field_str(&cfg_text, "diskGiB")
+                            .and_then(|s| s.parse::<u64>().ok())
+                        {
+                            let _ = vz::ensure_sparse_raw_disk(&disk_raw, gib);
+                        }
+                    }
+                    return Ok(());
+                }
+                if !ctx.for_machine(name).exists(&ctx, name) {
                     return Err("Cannot verify the MAC-SL machine.".into());
                 }
                 return fastpath::prefetch_image(&yaml, &cache_dir);
             }
             "shell" | "tty" => {
-                if let Some(mut ssh_cmd) = fastpath::direct_ssh_command(
-                    &home.join(name),
-                    name,
-                    &a[2..],
-                    op == "tty" && a.len() > 2,
-                ) {
-                    if op == "tty" {
-                        return terminal(ssh_cmd);
-                    }
-                    return Err(ssh_cmd.exec().to_string());
-                }
-                cmd.args(["shell", name]).args(&a[2..]);
-                if op == "tty" {
-                    return terminal(cmd);
-                }
-                return Err(cmd.exec().to_string());
+                let backend = ctx.for_machine(name);
+                return backend.shell(&ctx, name, &a[2..], op == "tty");
             }
             _ => return Err(USAGE.into()),
         }
@@ -2835,11 +3026,11 @@ PY
                 if !valid(stem) {
                     continue;
                 }
-                let vm_dir = home.join(stem);
-                if !vm_dir.join("lima.yaml").is_file() {
+                let backend = ctx.for_machine(stem);
+                if !backend.exists(&ctx, stem) {
                     continue;
                 }
-                if fastpath::fast_vm_status(&vm_dir).is_some() {
+                if backend.status(&ctx, stem).is_some() {
                     let (status, _) = daemon::reconcile_status(&root, &home, stem);
                     if let Ok(spec_text) = fs::read_to_string(&path) {
                         if let Some(ref mut rows) = fast_rows {

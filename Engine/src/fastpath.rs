@@ -401,18 +401,19 @@ fn download_parallel(url: &str, part_path: &Path, total: u64) -> Result<(), Stri
     Ok(())
 }
 
-fn download_single(url: &str, part_path: &Path, total: u64) -> Result<(), String> {
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-fsSL",
-            "-C",
-            "-",
-            "--retry",
-            "2",
-            "--connect-timeout",
-            "15",
-            "-o",
-        ])
+fn download_single_attempt(
+    url: &str,
+    part_path: &Path,
+    total: u64,
+    resume: bool,
+) -> Result<(), String> {
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args(["-fsSL"]);
+    if resume {
+        cmd.args(["-C", "-"]);
+    }
+    let mut child = cmd
+        .args(["--retry", "2", "--connect-timeout", "15", "-o"])
         .arg(part_path)
         .args(["--", url])
         .stdout(Stdio::null())
@@ -420,7 +421,7 @@ fn download_single(url: &str, part_path: &Path, total: u64) -> Result<(), String
         .spawn()
         .map_err(|e| format!("Failed to start curl: {e}"))?;
 
-    let mut last_bytes = 0u64;
+    let mut last_bytes = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
     let mut last_time = Instant::now();
     let mut ema_rate = 0.0f64;
     loop {
@@ -448,6 +449,118 @@ fn download_single(url: &str, part_path: &Path, total: u64) -> Result<(), String
         let _ = io::stdout().flush();
     }
     Ok(())
+}
+
+fn download_single(url: &str, part_path: &Path, total: u64) -> Result<(), String> {
+    let existing = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+    let should_resume = existing > 0 && (total == 0 || existing < total);
+    if should_resume {
+        if download_single_attempt(url, part_path, total, true).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(part_path);
+    }
+    download_single_attempt(url, part_path, total, false)
+}
+
+#[cfg(test)]
+pub fn parse_progress_line(line: &str) -> Option<(u64, u64, u64, String)> {
+    let rest = line.strip_prefix("PROGRESS\t")?;
+    let mut parts = rest.splitn(4, '\t');
+    let bytes = parts.next()?.parse::<u64>().ok()?;
+    let total = parts.next()?.parse::<u64>().ok()?;
+    let rate = parts.next()?.parse::<u64>().ok()?;
+    let url = parts.next()?.to_string();
+    if url.is_empty() {
+        return None;
+    }
+    Some((bytes, total, rate, url))
+}
+
+pub fn verify_and_commit_download(
+    part_path: &Path,
+    dest_path: &Path,
+    expected_digest: Option<&str>,
+) -> Result<u64, String> {
+    if let Some(expected) = expected_digest {
+        if let Err(err) = sha256::verify_digest(part_path, expected) {
+            let _ = fs::remove_file(part_path);
+            return Err(err);
+        }
+    }
+    let final_size = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+    fs::rename(part_path, dest_path).map_err(|e| format!("Could not commit cached image: {e}"))?;
+    Ok(final_size)
+}
+
+/// Fetches a native ARM64 cloud image into `~/.mac-sl/cache/images/<key>/image.qcow2`
+/// with resumable downloads, mirror failover, and SHA-256/SHA-512 verification.
+pub fn fetch_native_image(
+    root: &Path,
+    entry: &crate::catalog::NativeImageEntry,
+) -> Result<std::path::PathBuf, String> {
+    let entry_dir = root
+        .join("cache")
+        .join("images")
+        .join(crate::catalog::cache_key(entry));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&entry_dir)
+        .map_err(|e| e.to_string())?;
+
+    let image_path = entry_dir.join("image.qcow2");
+    if image_path.is_file() {
+        if sha256::verify_digest(&image_path, entry.digest).is_ok() {
+            println!("CACHE_HIT\t{}", entry.primary.url);
+            return Ok(image_path);
+        }
+        let _ = fs::remove_file(&image_path);
+    }
+    if entry_dir.join("base.raw").is_file() {
+        println!("CACHE_HIT\t{}", entry.primary.url);
+        return Ok(image_path);
+    }
+
+    let part_path = entry_dir.join("image.part");
+    let mut errors = Vec::new();
+    for src in entry.sources() {
+        let _ = fs::write(entry_dir.join("url.txt"), src.url.as_bytes());
+        let (total, accepts_ranges) = probe_http(src.url).unwrap_or((0, false));
+        let dl_res = if accepts_ranges && total >= 8 * 1024 * 1024 {
+            download_parallel(src.url, &part_path, total).or_else(|_| {
+                let _ = fs::remove_file(&part_path);
+                download_single(src.url, &part_path, total)
+            })
+        } else {
+            download_single(src.url, &part_path, total)
+        };
+        if let Err(err) = dl_res {
+            let _ = fs::remove_file(&part_path);
+            errors.push(format!("{}: {err}", src.url));
+            continue;
+        }
+        let expected = if src.verify_digest {
+            Some(entry.digest)
+        } else {
+            None
+        };
+        match verify_and_commit_download(&part_path, &image_path, expected) {
+            Ok(final_size) => {
+                let _ = fs::write(entry_dir.join("digest.txt"), entry.digest.as_bytes());
+                println!("PREFETCH_DONE\t{}\t{final_size}", src.url);
+                return Ok(image_path);
+            }
+            Err(err) => {
+                errors.push(format!("{}: {err}", src.url));
+            }
+        }
+    }
+    Err(format!(
+        "Failed to download native image '{}': {}",
+        entry.id,
+        errors.join("; ")
+    ))
 }
 
 /// Pre-fetches the VM's ARM64 cloud image into Lima's exact cache directory with
@@ -578,6 +691,51 @@ images:
         // Clean stop (ha.pid removed, ssh.config kept) -> Stopped
         fs::remove_file(tmp.join("ha.pid")).unwrap();
         assert_eq!(fast_vm_status(&tmp), Some("Stopped"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_resumable_progress_lines() {
+        let p =
+            parse_progress_line("PROGRESS\t512\t1024\t256\thttps://example.org/img.qcow2").unwrap();
+        assert_eq!(p, (512, 1024, 256, "https://example.org/img.qcow2".into()));
+        let unknown =
+            parse_progress_line("PROGRESS\t100\t0\t50\thttps://example.org/img.qcow2").unwrap();
+        assert_eq!(unknown.1, 0);
+        assert!(parse_progress_line("PROGRESS\tbad\t0\t0\thttps://example.org").is_none());
+        assert!(parse_progress_line("PROGRESS\t1\t2\t3\t").is_none());
+        assert!(parse_progress_line("OTHER\t1\t2\t3\thttps://example.org").is_none());
+    }
+
+    #[test]
+    fn verify_and_commit_rejects_checksum_mismatch_and_cleans_part_file() {
+        let tmp = std::env::temp_dir().join(format!("macsl-commit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let part = tmp.join("image.part");
+        let dest = tmp.join("image.qcow2");
+        let payload = b"macsl-verified-image-bytes";
+        fs::write(&part, payload).unwrap();
+
+        let good_sha256 = format!("sha256:{}", sha256::hash_bytes(payload));
+        let size = verify_and_commit_download(&part, &dest, Some(&good_sha256)).unwrap();
+        assert_eq!(size, payload.len() as u64);
+        assert!(dest.is_file() && !part.exists());
+
+        let part2 = tmp.join("image2.part");
+        let dest2 = tmp.join("image2.qcow2");
+        fs::write(&part2, payload).unwrap();
+        let good_sha512 = format!("sha512:{}", sha256::hash_bytes_512(payload));
+        assert!(verify_and_commit_download(&part2, &dest2, Some(&good_sha512)).is_ok());
+        assert!(dest2.is_file());
+
+        let bad_part = tmp.join("bad.part");
+        let bad_dest = tmp.join("bad.qcow2");
+        fs::write(&bad_part, b"tampered-bytes").unwrap();
+        assert!(verify_and_commit_download(&bad_part, &bad_dest, Some(&good_sha256)).is_err());
+        assert!(!bad_part.exists() && !bad_dest.exists());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

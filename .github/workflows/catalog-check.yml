@@ -1,0 +1,89 @@
+name: Native Catalog Check
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-catalog:
+    name: Verify ARM64 cloud image URLs & mirrors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build msl engine
+        run: cargo build --manifest-path Engine/Cargo.toml --offline
+      - name: Check primary & fallback mirror reachability and digests
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys, urllib.request
+
+          out = subprocess.check_output(
+              ["./Engine/target/debug/msl", "vz-catalog"], text=True
+          )
+          rows = [line.split("\t") for line in out.strip().splitlines() if line.strip()]
+          assert rows, "vz-catalog returned no entries"
+
+          digest_re = re.compile(r"^(sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128})$")
+          by_id = {}
+
+          def probe(url: str):
+              for method, extra_headers in [("HEAD", {}), ("GET", {"Range": "bytes=0-0"})]:
+                  req = urllib.request.Request(
+                      url, method=method, headers={"User-Agent": "MAC-SL-Catalog-Check/1.0", **extra_headers}
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          code = resp.status
+                          if code not in (200, 206):
+                              continue
+                          cr = resp.headers.get("Content-Range", "")
+                          cl = resp.headers.get("Content-Length", "0")
+                          total = int(cr.split("/")[-1]) if "/" in cr and cr.split("/")[-1].isdigit() else int(cl or "0")
+                          return True, code, total
+                  except Exception:
+                      continue
+              return False, 0, 0
+
+          summary = [
+              "## Native ARM64 Catalog Check",
+              "",
+              "| Template | Role | Digest OK | HTTP | Size | URL |",
+              "| --- | --- | --- | --- | --- | --- |",
+          ]
+          for tpl, role, verify, digest, url in rows:
+              assert url.startswith("https://"), f"Non-HTTPS URL for {tpl}: {url}"
+              digest_ok = bool(digest_re.match(digest))
+              ok, code, size = probe(url)
+              mb = f"{size / (1024*1024):.1f} MiB" if size > 0 else "n/a"
+              status = f"OK ({code})" if ok else "FAIL"
+              summary.append(f"| `{tpl}` | {role} | {'yes' if digest_ok else 'NO'} | {status} | {mb} | {url} |")
+              by_id.setdefault(tpl, []).append((role, ok, digest_ok, size))
+
+          report = "\n".join(summary) + "\n"
+          print(report)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(report)
+
+          errors = []
+          for tpl, items in by_id.items():
+              if not all(d for _, _, d, _ in items):
+                  errors.append(f"{tpl}: invalid digest format")
+              primaries = [ok and size > 0 for r, ok, _, size in items if r == "primary"]
+              fallbacks = [ok and size > 0 for r, ok, _, size in items if r == "fallback"]
+              if not primaries or not any(primaries):
+                  errors.append(f"{tpl}: primary URL unreachable or zero length")
+              if not fallbacks or not any(fallbacks):
+                  errors.append(f"{tpl}: no reachable fallback mirror")
+
+          if errors:
+              print("CATALOG ERRORS:", "\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          PY

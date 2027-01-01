@@ -47,6 +47,18 @@ mv -f .build/MAC-SL "$app/MacOS/MAC-SL"
 swiftc -module-cache-path .build/cache -target arm64-apple-macosx14.0 -swift-version 5 -O -parse-as-library Hypervisor/msl-vz.swift -o .build/msl-vz
 strip -x .build/msl-vz
 mv -f .build/msl-vz "$runtime/bin/msl-vz"
+if rustup target list --installed 2>/dev/null | grep -qx "aarch64-unknown-linux-musl"; then
+  LLD="$(find "$(rustc --print sysroot)" -name rust-lld 2>/dev/null | head -n 1)"
+  if [[ -n "$LLD" ]]; then
+    mkdir -p .build/bin
+    ln -sf "$LLD" .build/bin/ld.lld
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$PWD/.build/bin/ld.lld" \
+      RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes" \
+      cargo build --offline --release --target aarch64-unknown-linux-musl --manifest-path Guest/Cargo.toml
+    cp -f Guest/target/aarch64-unknown-linux-musl/release/msl-guest "$runtime/bin/msl-guest"
+    chmod 755 "$runtime/bin/msl-guest"
+  fi
+fi
 if [[ -f .build/AppIcon.icns ]]; then cp -f .build/AppIcon.icns "$app/Resources/"; fi
 
 identity="${CODESIGN_IDENTITY:--}"

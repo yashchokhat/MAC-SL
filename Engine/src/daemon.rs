@@ -11,7 +11,6 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex,
@@ -121,8 +120,9 @@ pub fn clear_state(root: &Path, name: &str) {
 /// Reconciles persisted lifecycle state against actual runtime processes.
 /// Never marks a VM Ready unless the runtime reports it running (and live checks pass).
 pub fn reconcile_status(root: &Path, home: &Path, name: &str) -> (LifecycleState, String) {
-    let vm_dir = home.join(name);
-    match fastpath::fast_vm_status(&vm_dir) {
+    let ctx = crate::backend::BackendContext::new(root, home, Path::new(""), Path::new(""));
+    let backend = ctx.for_machine(name);
+    match backend.status(&ctx, name) {
         Some("Running") => {
             if let Some((LifecycleState::Stopping, _)) = load_state(root, name) {
                 return (LifecycleState::Stopping, String::new());
@@ -181,10 +181,8 @@ struct InFlight {
 }
 
 struct Coordinator {
-    root: PathBuf,
-    home: PathBuf,
+    ctx: crate::backend::BackendContext,
     cache_dir: PathBuf,
-    bin: PathBuf,
     in_flight: Mutex<HashMap<String, InFlight>>,
     shutdown: AtomicBool,
 }
@@ -211,40 +209,18 @@ fn finish_waiter(waiter: &Waiter, result: Result<(), String>) {
 }
 
 impl Coordinator {
-    fn run_limactl(&self, args: &[&str]) -> Result<(), String> {
-        let out = Command::new(&self.bin)
-            .env("LIMA_HOME", &self.home)
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env_remove("LIMA_TEMPLATES_PATH")
-            .env_remove("SSH")
-            .current_dir(&self.root)
-            .args(args)
-            .output()
-            .map_err(|e| format!("Failed to invoke runtime: {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let clean = sanitize_diagnostic(&stderr);
-            return Err(if clean.is_empty() {
-                "Runtime operation failed.".into()
-            } else {
-                clean
-            });
-        }
-        Ok(())
-    }
-
     fn current_status(&self, name: &str) -> (LifecycleState, String) {
         if let Ok(map) = self.in_flight.lock() {
             if let Some(op) = map.get(name) {
                 return (op.state, String::new());
             }
         }
-        reconcile_status(&self.root, &self.home, name)
+        reconcile_status(&self.ctx.root, &self.ctx.lima_home, name)
     }
 
     fn start_vm(&self, name: &str) -> Result<(), String> {
-        let vm_dir = self.home.join(name);
-        if !vm_dir.join("lima.yaml").is_file() {
+        let backend = self.ctx.for_machine(name);
+        if !backend.exists(&self.ctx, name) {
             return Err("Cannot verify the MAC-SL machine.".into());
         }
         // Coalesce duplicate concurrent starts into one operation.
@@ -261,10 +237,12 @@ impl Coordinator {
                 }
                 return Err("Machine is currently stopping. Try again in a moment.".into());
             }
-            if matches!(fastpath::fast_vm_status(&vm_dir), Some("Running"))
-                && wait_for_guest_ready(&vm_dir, name, Duration::from_secs(5)).is_ok()
+            if matches!(backend.status(&self.ctx, name), Some("Running"))
+                && backend
+                    .wait_ready(&self.ctx, name, Duration::from_secs(5))
+                    .is_ok()
             {
-                save_state(&self.root, name, LifecycleState::Ready, "");
+                save_state(&self.ctx.root, name, LifecycleState::Ready, "");
                 return Ok(());
             }
             let w: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
@@ -277,13 +255,13 @@ impl Coordinator {
             );
             w
         };
-        save_state(&self.root, name, LifecycleState::Starting, "");
-        let res = self
-            .run_limactl(&["start", "-y", name])
-            .and_then(|()| wait_for_guest_ready(&vm_dir, name, Duration::from_secs(60)));
+        save_state(&self.ctx.root, name, LifecycleState::Starting, "");
+        let res = backend
+            .start(&self.ctx, name)
+            .and_then(|()| backend.wait_ready(&self.ctx, name, Duration::from_secs(60)));
         match &res {
-            Ok(()) => save_state(&self.root, name, LifecycleState::Ready, ""),
-            Err(err) => save_state(&self.root, name, LifecycleState::Failed, err),
+            Ok(()) => save_state(&self.ctx.root, name, LifecycleState::Ready, ""),
+            Err(err) => save_state(&self.ctx.root, name, LifecycleState::Failed, err),
         }
         if let Ok(mut map) = self.in_flight.lock() {
             map.remove(name);
@@ -293,8 +271,8 @@ impl Coordinator {
     }
 
     fn stop_vm(&self, name: &str) -> Result<(), String> {
-        let vm_dir = self.home.join(name);
-        if !vm_dir.join("lima.yaml").is_file() {
+        let backend = self.ctx.for_machine(name);
+        if !backend.exists(&self.ctx, name) {
             return Err("Cannot verify the MAC-SL machine.".into());
         }
         let waiter = {
@@ -322,11 +300,11 @@ impl Coordinator {
             );
             w
         };
-        save_state(&self.root, name, LifecycleState::Stopping, "");
-        let res = self.run_limactl(&["stop", "-y", name]);
+        save_state(&self.ctx.root, name, LifecycleState::Stopping, "");
+        let res = backend.stop(&self.ctx, name);
         match &res {
-            Ok(()) => save_state(&self.root, name, LifecycleState::Stopped, ""),
-            Err(err) => save_state(&self.root, name, LifecycleState::Failed, err),
+            Ok(()) => save_state(&self.ctx.root, name, LifecycleState::Stopped, ""),
+            Err(err) => save_state(&self.ctx.root, name, LifecycleState::Failed, err),
         }
         if let Ok(mut map) = self.in_flight.lock() {
             map.remove(name);
@@ -345,7 +323,7 @@ impl Coordinator {
 
     fn collect_list(&self) -> String {
         let mut rows = Vec::new();
-        if let Ok(entries) = fs::read_dir(&self.root) {
+        if let Ok(entries) = fs::read_dir(&self.ctx.root) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
@@ -357,8 +335,8 @@ impl Coordinator {
                 if !valid(stem) {
                     continue;
                 }
-                let vm_dir = self.home.join(stem);
-                if !vm_dir.join("lima.yaml").is_file() {
+                let backend = self.ctx.for_machine(stem);
+                if !backend.exists(&self.ctx, stem) {
                     continue;
                 }
                 let (state, _diag) = self.current_status(stem);
@@ -379,7 +357,7 @@ impl Coordinator {
 
     fn collect_stats(&self) -> String {
         let mut names = Vec::new();
-        if let Ok(entries) = fs::read_dir(&self.root) {
+        if let Ok(entries) = fs::read_dir(&self.ctx.root) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|s| s.to_str()) != Some("spec") || path.is_symlink() {
@@ -395,7 +373,8 @@ impl Coordinator {
         names.sort();
         let mut out = String::new();
         for name in names {
-            if let Some((pid, rss, cpu_ns, threads)) = fastpath::vm_stats(&self.home.join(&name)) {
+            let backend = self.ctx.for_machine(&name);
+            if let Some((pid, rss, cpu_ns, threads)) = backend.stats(&self.ctx, &name) {
                 use std::fmt::Write;
                 let _ = writeln!(out, "{name}\t{pid}\t{rss}\t{cpu_ns}\t{threads}");
             }
@@ -404,9 +383,9 @@ impl Coordinator {
     }
 
     fn collect_info(&self) -> String {
-        let vm_bytes = dir_size(&self.home);
+        let vm_bytes = dir_size(&self.ctx.lima_home) + dir_size(&self.ctx.vz_root);
         let cache_bytes = dir_size(&self.cache_dir);
-        let specs = fs::read_dir(&self.root)
+        let specs = fs::read_dir(&self.ctx.root)
             .ok()
             .into_iter()
             .flatten()
@@ -477,16 +456,21 @@ pub fn serve(root: &Path, home: &Path, cache_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Cannot bind msl daemon socket: {e}"))?;
     let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
 
-    let bin = std::env::current_exe()
+    let bin_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("limactl")))
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let bin = bin_dir
+        .as_ref()
+        .map(|d| d.join("limactl"))
         .unwrap_or_else(|| PathBuf::from("limactl"));
+    let vz_bin = bin_dir
+        .as_ref()
+        .map(|d| d.join("msl-vz"))
+        .unwrap_or_else(|| PathBuf::from("msl-vz"));
 
     let coord = Arc::new(Coordinator {
-        root: root.to_path_buf(),
-        home: home.to_path_buf(),
+        ctx: crate::backend::BackendContext::new(root, home, &bin, &vz_bin),
         cache_dir: cache_dir.to_path_buf(),
-        bin,
         in_flight: Mutex::new(HashMap::new()),
         shutdown: AtomicBool::new(false),
     });
@@ -662,5 +646,29 @@ mod tests {
         finish_waiter(&waiter, Ok(()));
         assert!(t1.join().unwrap().is_ok());
         assert!(t2.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn reconcile_status_handles_vz_backend_specs() {
+        let root = std::env::temp_dir().join(format!("macsl-vz-state-{}", std::process::id()));
+        let home = root.join("vms");
+        let vz_dir = root.join("vz").join("vzlab");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&vz_dir).unwrap();
+        fs::write(
+            root.join("vzlab.spec"),
+            "debian-13\t2\t2\t16\t0\t0\tnone\tdefault\t0\tauto\t0\t0\txfce\tinternet\tvz\n",
+        )
+        .unwrap();
+        fs::write(vz_dir.join("config.json"), "{\"name\":\"vzlab\"}\n").unwrap();
+
+        let (st, _) = reconcile_status(&root, &home, "vzlab");
+        assert_eq!(st, LifecycleState::Stopped);
+
+        fs::write(vz_dir.join("vz.pid"), format!("{}\n", std::process::id())).unwrap();
+        let (st2, _) = reconcile_status(&root, &home, "vzlab");
+        assert_eq!(st2, LifecycleState::Ready);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

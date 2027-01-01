@@ -47,8 +47,9 @@ pub fn set_default(root: &Path, home: &Path, name: &str) -> Result<(), String> {
         return Err("Invalid machine name.".into());
     }
     let spec = root.join(format!("{name}.spec"));
-    let yaml = home.join(name).join("lima.yaml");
-    if !spec.is_file() || !yaml.is_file() || spec.is_symlink() {
+    let exists = home.join(name).join("lima.yaml").is_file()
+        || root.join("vz").join(name).join("config.json").is_file();
+    if !spec.is_file() || !exists || spec.is_symlink() {
         return Err(format!("Machine '{name}' does not exist."));
     }
     let path = root.join("default");
@@ -67,7 +68,10 @@ pub fn get_default_optional(root: &Path, home: &Path) -> Option<String> {
     if !valid(&name) {
         return None;
     }
-    if root.join(format!("{name}.spec")).is_file() && home.join(&name).join("lima.yaml").is_file() {
+    if root.join(format!("{name}.spec")).is_file()
+        && (home.join(&name).join("lima.yaml").is_file()
+            || root.join("vz").join(&name).join("config.json").is_file())
+    {
         Some(name)
     } else {
         None
@@ -93,17 +97,30 @@ pub fn clear_default_if(root: &Path, name: &str) {
 }
 
 /// Generates a clean per-machine SSH Host block suitable for VS Code Remote SSH.
-/// Keeps private keys strictly in place inside MAC-SL's Lima directory.
+/// Keeps private keys strictly in place inside MAC-SL's Lima or Native VZ directory.
 pub fn format_ssh_config(home: &Path, name: &str) -> Result<String, String> {
     if !valid(name) {
         return Err("Invalid machine name.".into());
     }
-    let cfg_path = home.join(name).join("ssh.config");
-    if !cfg_path.is_file() || cfg_path.is_symlink() {
+    let lima_cfg = home.join(name).join("ssh.config");
+    let vz_cfg = home
+        .parent()
+        .map(|p| p.join("vz").join(name).join("ssh.config"));
+    let cfg_path = if lima_cfg.is_file() && !lima_cfg.is_symlink() {
+        lima_cfg
+    } else if let Some(ref p) = vz_cfg {
+        if p.is_file() && !p.is_symlink() {
+            p.clone()
+        } else {
+            return Err(format!(
+                "No SSH config found for '{name}'. Start the machine at least once first."
+            ));
+        }
+    } else {
         return Err(format!(
             "No SSH config found for '{name}'. Start the machine at least once first."
         ));
-    }
+    };
     let raw = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
     let mut host_name = "127.0.0.1".to_string();
     let mut port = String::new();

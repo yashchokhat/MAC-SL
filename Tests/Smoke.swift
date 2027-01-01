@@ -43,6 +43,9 @@ import Foundation
     precondition(creatorData.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
     let options = try await Engine.run(["catalog"]).split(separator: "\n").map(String.init)
     precondition(options == Distro.all.map(\.id) && Set(options).count == 55)
+    let limaRow = "demo\tReady\tubuntu-24.04\t2\t2\t24\t0\t0\tnone\tdefault\t0\tauto\t0\t0\txfce\tinternet"
+    precondition(Machine(Substring(limaRow))?.backend == .lima)
+    precondition(Machine(Substring(limaRow + "\tvz"))?.backend == .vz)
     let remote = SSHDestination("demo@192.0.2.1", port: "2222")!
     precondition(remote.arguments == ["ssh", "192.0.2.1", "demo", "2222"])
     precondition(SSHDestination("server.local", user: "alice")?.label == "alice@server.local")

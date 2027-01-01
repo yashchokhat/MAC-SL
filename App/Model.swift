@@ -160,12 +160,18 @@ enum MachineState: String {
   }
 }
 
+enum MachineBackend: String {
+  case lima
+  case vz
+}
+
 struct Machine: Identifiable {
   let id: String, status: String, state: MachineState, distro: Distro, cpu: Int, ram: Int, disk: Int
   let rosetta: Bool, nested: Bool, mount: MountMode
   let shell: GuestShell, sshPort: Int, dns: String
   let gui: Bool, guiPort: Int, desktopEnv: DesktopEnvironment
   let privateNetwork: Bool
+  let backend: MachineBackend
   var diagnostic: String?
   var running: Bool { state == .ready }
   init?(_ row: Substring) {
@@ -184,12 +190,13 @@ struct Machine: Identifiable {
     let gPort = fields.count > 13 ? (Int(fields[13]) ?? 0) : 0
     let de = fields.count > 14 ? (DesktopEnvironment(rawValue: fields[14]) ?? .xfce) : .xfce
     let priv = fields.count > 15 ? fields[15] == "private" : false
+    let backendVal = fields.count > 16 ? (MachineBackend(rawValue: fields[16]) ?? .lima) : .lima
     (
       id, status, state, distro, cpu, ram, disk, rosetta, nested, mount, shell, sshPort, dns, gui,
-      guiPort, desktopEnv, privateNetwork, diagnostic
+      guiPort, desktopEnv, privateNetwork, backend, diagnostic
     ) = (
       fields[0], parsedState.rawValue, parsedState, d, c, r, s, ros, nest, mnt, sh, port, dnsVal,
-      guiFlag, gPort, de, priv, nil
+      guiFlag, gPort, de, priv, backendVal, nil
     )
   }
 }
@@ -400,9 +407,11 @@ enum WorkspacePage: Hashable {
   var labToolsReady: Bool { toolEnvMachine?.running == true }
   var labToolsInstalled: Bool {
     if toolEnvMachine != nil { return true }
-    let yaml = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".mac-sl/vms/macsl-tools/lima.yaml").path
-    return FileManager.default.fileExists(atPath: yaml)
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let limaYaml = home.appendingPathComponent(".mac-sl/vms/macsl-tools/lima.yaml").path
+    let vzCfg = home.appendingPathComponent(".mac-sl/vz/macsl-tools/config.json").path
+    return FileManager.default.fileExists(atPath: limaYaml)
+      || FileManager.default.fileExists(atPath: vzCfg)
   }
   func cancelLabTools() {
     if busy?.name == "macsl-tools" || busy?.name == toolEnvMachine?.id {
@@ -640,9 +649,13 @@ enum WorkspacePage: Hashable {
       (create.flatMap { $0.count > 10 ? $0[10] == "1" : nil } ?? false) || (machine?.gui == true)
     let chosenDE = desktopEnv ?? machine?.desktopEnv ?? .xfce
     if action == nil || action == .restart {
-      let disk = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-        ".mac-sl/vms/\(name)/disk")
-      if create != nil || !FileManager.default.fileExists(atPath: disk.path) {
+      let home = FileManager.default.homeDirectoryForCurrentUser
+      let limaDisk = home.appendingPathComponent(".mac-sl/vms/\(name)/disk").path
+      let vzDisk = home.appendingPathComponent(".mac-sl/vz/\(name)/disk.raw").path
+      if create != nil
+        || (!FileManager.default.fileExists(atPath: limaDisk)
+          && !FileManager.default.fileExists(atPath: vzDisk))
+      {
         stages.append(.image)
       }
       stages += [.boot, .shell]

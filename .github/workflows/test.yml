@@ -30,11 +30,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Check Rust formatting
-        run: cargo fmt --manifest-path Engine/Cargo.toml --check
+        run: |
+          cargo fmt --manifest-path Engine/Cargo.toml --check
+          cargo fmt --manifest-path Guest/Cargo.toml --check
       - name: Run Clippy with warnings as errors
-        run: cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
-      - name: Run all Rust unit tests (QCOW2, DEFLATE, SHA-256, ISO 9660, APFS CoW, daemon, SSH)
-        run: cargo test --manifest-path Engine/Cargo.toml --offline -- --nocapture
+        run: |
+          cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path Guest/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Run all Rust unit tests (QCOW2, DEFLATE, SHA-256, ISO 9660, APFS CoW, daemon, SSH, guest agent)
+        run: |
+          cargo test --manifest-path Engine/Cargo.toml --offline -- --nocapture
+          cargo test --manifest-path Guest/Cargo.toml --offline -- --nocapture
       - name: Compile desktop app and native VZ hypervisor runner
         run: |
           mkdir -p .build/cache

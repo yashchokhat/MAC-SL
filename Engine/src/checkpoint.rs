@@ -125,6 +125,33 @@ fn sanitize_label(raw: &str) -> String {
     s.trim_matches('-').to_string()
 }
 
+fn clone_vz_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dst)
+        .map_err(|e| e.to_string())?;
+    for file in [
+        "disk.raw",
+        "efi-vars.fd",
+        "config.json",
+        "seed.iso",
+        "id_ed25519",
+        "id_ed25519.pub",
+        "mac-address",
+    ] {
+        let s = src.join(file);
+        if s.is_file() && !s.is_symlink() {
+            crate::vz::clone_or_copy(&s, &dst.join(file))?;
+        }
+    }
+    let rt_src = src.join("runtime").join("msl-guest");
+    if rt_src.is_file() && !rt_src.is_symlink() {
+        let _ = crate::vz::stage_guest_agent(dst, &rt_src);
+    }
+    Ok(())
+}
+
 pub fn create_checkpoint(
     root: &Path,
     home: &Path,
@@ -136,8 +163,29 @@ pub fn create_checkpoint(
         return Err("Invalid machine name.".into());
     }
     let spec_path = root.join(format!("{vm}.spec"));
-    let vm_dir = home.join(vm);
-    if !spec_path.is_file() || !vm_dir.join("lima.yaml").is_file() || spec_path.is_symlink() {
+    let is_vz = crate::backend::BackendKind::from_spec_file(root, vm)
+        == crate::backend::BackendKind::Vz
+        || root.join("vz").join(vm).join("config.json").is_file();
+    let vm_dir = if is_vz {
+        root.join("vz").join(vm)
+    } else {
+        home.join(vm)
+    };
+    if !spec_path.is_file() || spec_path.is_symlink() {
+        return Err("Cannot verify the source machine.".into());
+    }
+    if is_vz {
+        if !vm_dir.join("config.json").is_file() {
+            return Err("Cannot verify the source native VZ machine.".into());
+        }
+        if let Ok(pid_text) = fs::read_to_string(vm_dir.join("vz.pid")) {
+            if let Ok(pid) = pid_text.trim().parse::<i32>() {
+                if crate::fastpath::pid_alive(pid) {
+                    return Err("Stop the machine before creating a checkpoint.".into());
+                }
+            }
+        }
+    } else if !vm_dir.join("lima.yaml").is_file() {
         return Err("Cannot verify the source machine.".into());
     }
     let size_bytes = dir_size(&vm_dir);
@@ -168,27 +216,30 @@ pub fn create_checkpoint(
         .create(&cp_dir)
         .map_err(|e| e.to_string())?;
 
-    let tmp_name = format!("cptmp-{}", now % 1_000_000);
-    let tmp_vm = home.join(&tmp_name);
-    let clone_res = Command::new(bin)
-        .env("LIMA_HOME", home)
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env_remove("LIMA_TEMPLATES_PATH")
-        .env_remove("SSH")
-        .current_dir(root)
-        .args(["clone", "-y", vm, &tmp_name])
-        .output();
-
-    let copy_ok = match clone_res {
-        Ok(out) if out.status.success() && tmp_vm.is_dir() => {
-            let r = fs::rename(&tmp_vm, cp_dir.join("vm"))
-                .or_else(|_| copy_dir_recursive(&tmp_vm, &cp_dir.join("vm")).map(|_| ()));
-            let _ = fs::remove_dir_all(&tmp_vm);
-            r.map_err(|e| format!("Failed to store checkpoint: {e}"))
-        }
-        _ => {
-            let _ = fs::remove_dir_all(&tmp_vm);
-            Err("Could not clone stopped machine for checkpoint.".into())
+    let copy_ok = if is_vz {
+        clone_vz_dir(&vm_dir, &cp_dir.join("vm"))
+    } else {
+        let tmp_name = format!("cptmp-{}", now % 1_000_000);
+        let tmp_vm = home.join(&tmp_name);
+        let clone_res = Command::new(bin)
+            .env("LIMA_HOME", home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env_remove("LIMA_TEMPLATES_PATH")
+            .env_remove("SSH")
+            .current_dir(root)
+            .args(["clone", "-y", vm, &tmp_name])
+            .output();
+        match clone_res {
+            Ok(out) if out.status.success() && tmp_vm.is_dir() => {
+                let r = fs::rename(&tmp_vm, cp_dir.join("vm"))
+                    .or_else(|_| copy_dir_recursive(&tmp_vm, &cp_dir.join("vm")).map(|_| ()));
+                let _ = fs::remove_dir_all(&tmp_vm);
+                r.map_err(|e| format!("Failed to store checkpoint: {e}"))
+            }
+            _ => {
+                let _ = fs::remove_dir_all(&tmp_vm);
+                Err("Could not clone stopped machine for checkpoint.".into())
+            }
         }
     };
     if let Err(err) = copy_ok {
@@ -205,7 +256,11 @@ pub fn create_checkpoint(
     let meta = CheckpointMeta {
         id,
         source: vm.to_string(),
-        backend: "lima-vz".into(),
+        backend: if is_vz {
+            "native-vz".into()
+        } else {
+            "lima-vz".into()
+        },
         template: p[0].to_string(),
         cpus: p[1].to_string(),
         ram: p[2].to_string(),
@@ -258,30 +313,64 @@ pub fn restore_checkpoint(
     if !cp_dir.is_dir() || cp_dir.is_symlink() || !cp_dir.join("vm").is_dir() {
         return Err("Checkpoint not found.".into());
     }
+    let is_vz = fs::read_to_string(cp_dir.join("meta.tsv"))
+        .ok()
+        .and_then(|t| CheckpointMeta::from_tsv(&t))
+        .is_some_and(|m| m.backend == "native-vz")
+        || cp_dir.join("vm").join("config.json").is_file();
+
     let dest_spec = root.join(format!("{new_name}.spec"));
-    let dest_vm = home.join(new_name);
+    let target_parent = if is_vz {
+        root.join("vz")
+    } else {
+        home.to_path_buf()
+    };
+    let dest_vm = target_parent.join(new_name);
     if dest_spec.exists() || dest_vm.exists() {
         return Err(format!("Machine '{new_name}' already exists."));
     }
+    fs::create_dir_all(&target_parent).map_err(|e| e.to_string())?;
 
     let size_bytes = dir_size(&cp_dir.join("vm"));
-    check_free_space(home, size_bytes)?;
+    check_free_space(&target_parent, size_bytes)?;
 
     // Stage copy under a temporary path so cancellation or failure never pollutes live VMs.
-    let stage = home.join(format!(".restore-{new_name}-{}", std::process::id()));
+    let stage = target_parent.join(format!(".restore-{new_name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&stage);
-    if let Err(err) = copy_dir_recursive(&cp_dir.join("vm"), &stage) {
+    let copy_res = if is_vz {
+        clone_vz_dir(&cp_dir.join("vm"), &stage)
+    } else {
+        copy_dir_recursive(&cp_dir.join("vm"), &stage).map(|_| ())
+    };
+    if let Err(err) = copy_res {
         let _ = fs::remove_dir_all(&stage);
         return Err(err);
     }
 
     // Clear copied runtime PIDs/locks so the restored VM gets a fresh identity on boot.
-    for stale in ["ha.pid", "vz.pid", "ha.sock", "ssh.sock", "ssh.config"] {
+    for stale in [
+        "ha.pid",
+        "vz.pid",
+        "ha.sock",
+        "ssh.sock",
+        "ssh.config",
+        "console.sock",
+        "agent.sock",
+        "host-dns.json",
+        "state.vzm",
+    ] {
         let _ = fs::remove_file(stage.join(stale));
     }
 
-    // Remove legacy host port forwards before remapping cleanly.
-    let _ = workflow::sync_port_forwards_yaml(&stage.join("lima.yaml"), &[]);
+    if is_vz {
+        if let Err(err) = crate::vz::update_vz_config_identity(&stage, vm, new_name) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(err);
+        }
+    } else {
+        // Remove legacy host port forwards before remapping cleanly.
+        let _ = workflow::sync_port_forwards_yaml(&stage.join("lima.yaml"), &[]);
+    }
 
     if let Err(err) = fs::rename(&stage, &dest_vm) {
         let _ = fs::remove_dir_all(&stage);
@@ -383,6 +472,70 @@ mod tests {
         assert_eq!(remapped[0].0, 3000);
         let orig_ports = workflow::load_ports(&root, "orig");
         assert_ne!(remapped[0].1, orig_ports[0].1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vz_apfs_checkpoint_create_and_restore_preserves_original_and_remaps_identity() {
+        let root = std::env::temp_dir().join(format!("macsl-vz-cp-{}", std::process::id()));
+        let home = root.join("vms");
+        let vz_root = root.join("vz");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&home).unwrap();
+
+        let spec = crate::vz::NativeVmSpec {
+            name: "vzorig",
+            template: "debian-13",
+            cpus: 2,
+            ram_gib: 2,
+            disk_gib: 8,
+            rosetta: false,
+            nested: false,
+            gui: false,
+            network: "internet",
+            dns: "auto",
+            mounts: &[],
+        };
+        crate::vz::init_native_vm(&vz_root, &spec).unwrap();
+        let spec_text =
+            "debian-13\t2\t2\t8\t0\t0\tnone\tdefault\t0\tauto\t0\t0\txfce\tinternet\tvz\n";
+        fs::write(root.join("vzorig.spec"), spec_text).unwrap();
+        // Write OLD marker at start of disk.raw (truncate to small test file to stay fast)
+        fs::write(vz_root.join("vzorig/disk.raw"), b"OLD-STATE").unwrap();
+        fs::write(vz_root.join("vzorig/machine-id"), b"orig-id").unwrap();
+        workflow::add_port_mapping(&root, &home, "vzorig", 3000, None).unwrap();
+
+        let meta = create_checkpoint(
+            &root,
+            &home,
+            Path::new("/bin/false"),
+            "vzorig",
+            Some("clean"),
+        )
+        .unwrap();
+        assert_eq!(meta.backend, "native-vz");
+
+        // Mutate original disk to NEW state
+        fs::write(vz_root.join("vzorig/disk.raw"), b"NEW-STATE").unwrap();
+        let orig_cfg = fs::read_to_string(vz_root.join("vzorig/config.json")).unwrap();
+        let orig_mac = crate::vz::parse_config_field_str(&orig_cfg, "macAddress").unwrap();
+
+        let remapped = restore_checkpoint(&root, &home, "vzorig", &meta.id, "vzrestored").unwrap();
+        assert_eq!(
+            fs::read_to_string(vz_root.join("vzorig/disk.raw")).unwrap(),
+            "NEW-STATE"
+        );
+        assert_eq!(
+            fs::read_to_string(vz_root.join("vzrestored/disk.raw")).unwrap(),
+            "OLD-STATE"
+        );
+        assert!(!vz_root.join("vzrestored/machine-id").exists());
+        let restored_cfg = fs::read_to_string(vz_root.join("vzrestored/config.json")).unwrap();
+        let restored_mac = crate::vz::parse_config_field_str(&restored_cfg, "macAddress").unwrap();
+        assert_ne!(orig_mac, restored_mac);
+        assert_eq!(remapped.len(), 1);
+        assert_ne!(remapped[0].1, workflow::load_ports(&root, "vzorig")[0].1);
 
         let _ = fs::remove_dir_all(&root);
     }

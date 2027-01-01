@@ -43,37 +43,360 @@ fn dir_record(name: &[u8], lba: u32, size: u32, is_dir: bool) -> Vec<u8> {
     rec
 }
 
-/// Generates a spec-compliant ISO 9660 (ECMA-119) NoCloud `cidata` image in pure Rust.
-/// Volume label is `CIDATA` (and lowercase-compatible filenames via Joliet-free Rock-free ISO9660
-/// standard `META-DATA;1` / `USER-DATA;1`, recognized natively by Linux `cloud-init` NoCloud).
-pub fn build_cidata_iso(hostname: &str, rosetta: bool, out_path: &Path) -> Result<(), String> {
+const FORBIDDEN_MOUNT_ROOTS: &[&str] = &[
+    "/", "/System", "/usr", "/bin", "/sbin", "/etc", "/var", "/private",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VzMount {
+    pub tag: String,
+    pub host_path: String,
+    pub guest_path: String,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CidataOptions {
+    pub rosetta: bool,
+    pub network: String,
+    pub dns_servers: Vec<String>,
+    pub mounts: Vec<VzMount>,
+    pub ssh_public_key: Option<String>,
+    pub install_guest_agent: bool,
+}
+
+impl Default for CidataOptions {
+    fn default() -> Self {
+        Self {
+            rosetta: false,
+            network: "internet".into(),
+            dns_servers: Vec::new(),
+            mounts: Vec::new(),
+            ssh_public_key: None,
+            install_guest_agent: true,
+        }
+    }
+}
+
+/// Generates a per-machine Ed25519 SSH keypair inside `vm_dir` (`id_ed25519` mode `0600`)
+/// and returns the public key string for cloud-init injection.
+pub fn ensure_vz_ssh_key(vm_dir: &Path, name: &str) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let priv_key = vm_dir.join("id_ed25519");
+    let pub_key = vm_dir.join("id_ed25519.pub");
+    if !priv_key.is_file() || !pub_key.is_file() {
+        let _ = fs::remove_file(&priv_key);
+        let _ = fs::remove_file(&pub_key);
+        let comment = format!("macsl-{name}");
+        let status = Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
+            .arg(&priv_key)
+            .status()
+            .map_err(|e| format!("Failed to invoke ssh-keygen: {e}"))?;
+        if !status.success() {
+            return Err("ssh-keygen failed to create VM keypair.".into());
+        }
+        let _ = fs::set_permissions(&priv_key, fs::Permissions::from_mode(0o600));
+    }
+    let text =
+        fs::read_to_string(&pub_key).map_err(|e| format!("Cannot read VM SSH public key: {e}"))?;
+    Ok(text.trim().to_string())
+}
+
+/// Copies the bundled static ARM64 `msl-guest` binary into `vm_dir/runtime/msl-guest`
+/// so `msl-vz` can share only that directory read-only over VirtioFS (`macsl-runtime`).
+pub fn stage_guest_agent(vm_dir: &Path, guest_bin: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !guest_bin.is_file() || guest_bin.is_symlink() {
+        return Ok(false);
+    }
+    let rt_dir = vm_dir.join("runtime");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&rt_dir)
+        .map_err(|e| e.to_string())?;
+    let dest = rt_dir.join("msl-guest");
+    fs::copy(guest_bin, &dest).map_err(|e| format!("Cannot stage msl-guest binary: {e}"))?;
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn parse_dns_list(dns: &str) -> Vec<String> {
+    let trimmed = dns.trim();
+    if trimmed.is_empty() || trimmed == "auto" {
+        return Vec::new();
+    }
+    trimmed
+        .split(',')
+        .map(str::trim)
+        .filter(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(String::from)
+        .collect()
+}
+
+pub fn generate_persistent_mac(seed: &str) -> String {
+    let hash = crate::sha256::hash_bytes(seed.as_bytes());
+    let b3 = u8::from_str_radix(&hash[0..2], 16).unwrap_or(0x10);
+    let b4 = u8::from_str_radix(&hash[2..4], 16).unwrap_or(0x20);
+    let b5 = u8::from_str_radix(&hash[4..6], 16).unwrap_or(0x30);
+    format!("52:54:00:{b3:02x}:{b4:02x}:{b5:02x}")
+}
+
+pub fn validate_vz_mount(m: &VzMount) -> Result<(), String> {
+    if m.tag.is_empty()
+        || m.tag.len() > 36
+        || !m
+            .tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("Mount tag must be 1–36 alphanumeric, '_' or '-' characters.".into());
+    }
+    if !m.host_path.starts_with('/')
+        || m.host_path.contains('\0')
+        || m.host_path.split('/').any(|p| p == "..")
+    {
+        return Err("Shared folder host path must be a safe absolute path.".into());
+    }
+    let normalized = m.host_path.trim_end_matches('/');
+    let cmp_path = if normalized.is_empty() {
+        "/"
+    } else {
+        normalized
+    };
+    if FORBIDDEN_MOUNT_ROOTS.contains(&cmp_path) {
+        return Err("System root directories cannot be shared with a VM.".into());
+    }
+    let host = Path::new(&m.host_path);
+    if host.is_symlink() || !host.is_dir() {
+        return Err("Shared folder must be an existing non-symlink directory.".into());
+    }
+    if !m.guest_path.starts_with('/')
+        || m.guest_path.contains('\0')
+        || m.guest_path.contains('\'')
+        || m.guest_path.split('/').any(|p| p == "..")
+    {
+        return Err("Guest mount path must be a safe absolute path.".into());
+    }
+    Ok(())
+}
+
+/// Generates a spec-compliant ISO 9660 (ECMA-119) NoCloud `cidata` image in pure Rust
+/// with automatic rootfs expansion (`growpart` + `resize_rootfs`), per-distro init setup
+/// (systemd or OpenRC), `host.docker.internal`/`host.macsl.internal` aliases, custom DNS,
+/// VirtioFS mounts (RO/RW), and optional template `runcmd` provisioning (Docker, K3s).
+pub fn build_cidata_iso_with_options(
+    hostname: &str,
+    template: &str,
+    opts: &CidataOptions,
+    out_path: &Path,
+) -> Result<(), String> {
+    for m in &opts.mounts {
+        validate_vz_mount(m)?;
+    }
     let meta_data = format!("instance-id: macsl-{hostname}\nlocal-hostname: {hostname}\n");
+    let entry = crate::catalog::lookup(template);
+    let init_sys = entry
+        .map(|e| e.init_system)
+        .unwrap_or(crate::catalog::InitSystem::Systemd);
     let mut user_data = format!(
-        "#cloud-config\n\
-         hostname: {hostname}\n\
-         manage_etc_hosts: true\n\
-         users:\n\
-           - name: macsl\n\
-             sudo: ALL=(ALL) NOPASSWD:ALL\n\
-             groups: [sudo, wheel]\n\
-             shell: /bin/bash\n\
-             lock_passwd: false\n\
-             plain_text_passwd: macsl\n\
-         runcmd:\n\
-           - [mkdir, -p, /etc/systemd/system/serial-getty@hvc0.service.d]\n\
-           - [sh, -c, \"printf '[Service]\\nExecStart=\\nExecStart=-/sbin/agetty --autologin macsl --noclear %%I $TERM\\n' > /etc/systemd/system/serial-getty@hvc0.service.d/autologin.conf\"]\n\
-           - [systemctl, daemon-reload]\n\
-           - [systemctl, restart, serial-getty@hvc0.service]\n"
+        concat!(
+            "#cloud-config\n",
+            "hostname: {host}\n",
+            "manage_etc_hosts: true\n",
+            "growpart:\n",
+            "  mode: auto\n",
+            "  devices: ['/']\n",
+            "  ignore_growroot_disabled: false\n",
+            "resize_rootfs: true\n",
+            "users:\n",
+            "  - name: macsl\n",
+            "    sudo: ALL=(ALL) NOPASSWD:ALL\n",
+            "    groups: [sudo, wheel]\n",
+            "    shell: /bin/bash\n",
+            "    lock_passwd: false\n",
+            "    plain_text_passwd: macsl\n",
+        ),
+        host = hostname,
     );
-    if rosetta {
-        user_data.push_str(
-            "  - [mkdir, -p, /mnt/rosetta]\n\
-             - [mount, -t, virtiofs, rosetta, /mnt/rosetta]\n",
-        );
+    if let Some(ref pubkey) = opts.ssh_public_key {
+        let clean = pubkey.trim();
+        if !clean.is_empty() && !clean.contains('\n') && !clean.contains('"') {
+            user_data.push_str(&format!("    ssh_authorized_keys:\n      - \"{clean}\"\n"));
+        }
+    }
+    let mut has_write_files = false;
+    if opts.network != "private" {
+        has_write_files = true;
+        user_data.push_str(concat!(
+            "write_files:\n",
+            "  - path: /usr/local/bin/macsl-sync-hosts\n",
+            "    permissions: '0755'\n",
+            "    content: |\n",
+            "      #!/bin/sh\n",
+            "      GW=$(ip route show default 2>/dev/null | awk '{print $3; exit}')\n",
+            "      [ -n \"$GW\" ] || GW=192.168.64.1\n",
+            "      sed -i '/host\\.docker\\.internal/d;/host\\.macsl\\.internal/d' /etc/hosts\n",
+            "      echo \"$GW host.docker.internal host.macsl.internal\" >> /etc/hosts\n",
+        ));
+    }
+    if opts.install_guest_agent {
+        if !has_write_files {
+            user_data.push_str("write_files:\n");
+            has_write_files = true;
+        }
+        user_data.push_str(concat!(
+            "  - path: /usr/local/bin/macsl-install-guest\n",
+            "    permissions: '0755'\n",
+            "    content: |\n",
+            "      #!/bin/sh\n",
+            "      set -e\n",
+            "      mkdir -p /run/macsl-runtime\n",
+            "      if mount -t virtiofs -o ro macsl-runtime /run/macsl-runtime 2>/dev/null; then\n",
+            "        if [ -f /run/macsl-runtime/msl-guest ]; then\n",
+            "          cp /run/macsl-runtime/msl-guest /usr/local/bin/msl-guest\n",
+            "          chmod 755 /usr/local/bin/msl-guest\n",
+            "        fi\n",
+            "        umount /run/macsl-runtime 2>/dev/null || true\n",
+            "      fi\n",
+            "      [ -x /usr/local/bin/msl-guest ] || exit 0\n",
+            "      if command -v systemctl >/dev/null 2>&1; then\n",
+            "        cat > /etc/systemd/system/macsl-guest.service <<'UNIT'\n",
+            "      [Unit]\n",
+            "      Description=MAC-SL Native Guest Agent\n",
+            "      After=local-fs.target\n",
+            "      [Service]\n",
+            "      ExecStart=/usr/local/bin/msl-guest\n",
+            "      Restart=always\n",
+            "      RestartSec=1\n",
+            "      [Install]\n",
+            "      WantedBy=multi-user.target\n",
+            "      UNIT\n",
+            "        systemctl daemon-reload\n",
+            "        systemctl enable --now macsl-guest.service || true\n",
+            "      elif command -v rc-service >/dev/null 2>&1; then\n",
+            "        cat > /etc/init.d/macsl-guest <<'INIT'\n",
+            "      #!/sbin/openrc-run\n",
+            "      command=\"/usr/local/bin/msl-guest\"\n",
+            "      command_background=true\n",
+            "      pidfile=\"/run/macsl-guest.pid\"\n",
+            "      INIT\n",
+            "        chmod 755 /etc/init.d/macsl-guest\n",
+            "        rc-update add macsl-guest default 2>/dev/null || true\n",
+            "        rc-service macsl-guest restart 2>/dev/null || true\n",
+            "      fi\n",
+        ));
+    }
+    if init_sys == crate::catalog::InitSystem::Systemd {
+        if !has_write_files {
+            user_data.push_str("write_files:\n");
+        }
+        user_data.push_str(concat!(
+            "  - path: /etc/systemd/system/serial-getty@hvc0.service.d/autologin.conf\n",
+            "    permissions: '0644'\n",
+            "    content: |\n",
+            "      [Service]\n",
+            "      ExecStart=\n",
+            "      ExecStart=-/sbin/agetty --autologin macsl --noclear 115200 %I xterm-256color\n",
+        ));
+    }
+    user_data.push_str("runcmd:\n");
+    if opts.install_guest_agent {
+        user_data.push_str("  - [/usr/local/bin/macsl-install-guest]\n");
+    }
+    match init_sys {
+        crate::catalog::InitSystem::OpenRc => {
+            user_data.push_str(concat!(
+                "  - [sh, -c, \"sed -i '/^hvc0::/d' /etc/inittab; echo 'hvc0::respawn:/sbin/agetty --autologin macsl --noclear 115200 hvc0 linux' >> /etc/inittab; kill -HUP 1 || true\"]\n",
+                "  - [sh, -c, \"rc-service sshd start 2>/dev/null || true\"]\n",
+            ));
+        }
+        crate::catalog::InitSystem::Systemd => {
+            user_data.push_str(concat!(
+                "  - [systemctl, daemon-reload]\n",
+                "  - [systemctl, restart, serial-getty@hvc0.service]\n",
+                "  - [sh, -c, \"systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true\"]\n",
+            ));
+        }
+    }
+    if opts.network != "private" {
+        user_data.push_str("  - [/usr/local/bin/macsl-sync-hosts]\n");
+        if !opts.dns_servers.is_empty() {
+            let dns_joined = opts.dns_servers.join(" ");
+            if init_sys == crate::catalog::InitSystem::Systemd {
+                user_data.push_str(&format!(
+                    "  - [mkdir, -p, /etc/systemd/resolved.conf.d]\n\
+                     \x20 - [sh, -c, \"printf '[Resolve]\\nDNS={dns_joined}\\n' > /etc/systemd/resolved.conf.d/99-macsl-dns.conf && (systemctl restart systemd-resolved 2>/dev/null || true)\"]\n"
+                ));
+            }
+            let resolv_lines = opts
+                .dns_servers
+                .iter()
+                .map(|ip| format!("nameserver {ip}"))
+                .collect::<Vec<_>>()
+                .join("\\n");
+            user_data.push_str(&format!(
+                "  - [sh, -c, \"printf '{resolv_lines}\\n' > /etc/resolv.conf\"]\n"
+            ));
+        }
+    }
+    if opts.rosetta {
+        user_data.push_str(concat!(
+            "  - [mkdir, -p, /mnt/rosetta]\n",
+            "  - [mount, -t, virtiofs, rosetta, /mnt/rosetta]\n",
+        ));
+    }
+    for m in &opts.mounts {
+        let mode = if m.read_only { "ro" } else { "rw" };
+        let tag = &m.tag;
+        let gp = &m.guest_path;
+        user_data.push_str(&format!(
+            "  - [mkdir, -p, '{gp}']\n\
+             \x20 - [sh, -c, \"grep -q '^{tag} ' /etc/fstab || echo '{tag} {gp} virtiofs {mode},nofail 0 0' >> /etc/fstab\"]\n\
+             \x20 - [mount, -t, virtiofs, -o, '{mode}', '{tag}', '{gp}']\n"
+        ));
+    }
+    if let Some(e) = entry {
+        if !e.cloud_init_extra.is_empty() {
+            user_data.push_str(e.cloud_init_extra);
+        }
     }
 
     let meta_bytes = meta_data.as_bytes();
     let user_bytes = user_data.as_bytes();
+    let net_cfg_bytes: &[u8] = if opts.network == "private" {
+        concat!(
+            "version: 2\n",
+            "ethernets:\n",
+            "  airgap0:\n",
+            "    match:\n",
+            "      name: \"e*\"\n",
+            "    dhcp4: false\n",
+            "    dhcp6: false\n",
+            "    optional: true\n",
+            "    addresses:\n",
+            "      - 169.254.254.2/30\n",
+        )
+        .as_bytes()
+    } else {
+        b""
+    };
 
     // Sector layout:
     //  0..16 : System Area (zeros)
@@ -84,14 +407,21 @@ pub fn build_cidata_iso(hostname: &str, rosetta: bool, out_path: &Path) -> Resul
     //  20    : M-Path Table
     //  21..  : META-DATA file
     //  21+M..: USER-DATA file
+    //  ...   : optional NETWORK-CONFIG file (private air-gapped mode)
     let meta_sectors = meta_bytes.len().div_ceil(SECTOR_SIZE).max(1) as u32;
     let user_sectors = user_bytes.len().div_ceil(SECTOR_SIZE).max(1) as u32;
+    let net_sectors = if net_cfg_bytes.is_empty() {
+        0
+    } else {
+        net_cfg_bytes.len().div_ceil(SECTOR_SIZE).max(1) as u32
+    };
     let root_lba: u32 = 18;
     let l_path_lba: u32 = 19;
     let m_path_lba: u32 = 20;
     let meta_lba: u32 = 21;
     let user_lba: u32 = meta_lba + meta_sectors;
-    let total_sectors: u32 = user_lba + user_sectors;
+    let net_lba: u32 = user_lba + user_sectors;
+    let total_sectors: u32 = net_lba + net_sectors;
 
     let mut iso = vec![0u8; (total_sectors as usize) * SECTOR_SIZE];
 
@@ -111,6 +441,14 @@ pub fn build_cidata_iso(hostname: &str, rosetta: bool, out_path: &Path) -> Resul
         user_bytes.len() as u32,
         false,
     ));
+    if !net_cfg_bytes.is_empty() {
+        root_dir.extend_from_slice(&dir_record(
+            b"NETWORK-CONFIG;1",
+            net_lba,
+            net_cfg_bytes.len() as u32,
+            false,
+        ));
+    }
     let root_off = (root_lba as usize) * SECTOR_SIZE;
     iso[root_off..root_off + root_dir.len()].copy_from_slice(&root_dir);
 
@@ -162,8 +500,31 @@ pub fn build_cidata_iso(hostname: &str, rosetta: bool, out_path: &Path) -> Resul
     iso[m_off..m_off + meta_bytes.len()].copy_from_slice(meta_bytes);
     let u_off = (user_lba as usize) * SECTOR_SIZE;
     iso[u_off..u_off + user_bytes.len()].copy_from_slice(user_bytes);
+    if !net_cfg_bytes.is_empty() {
+        let n_off = (net_lba as usize) * SECTOR_SIZE;
+        iso[n_off..n_off + net_cfg_bytes.len()].copy_from_slice(net_cfg_bytes);
+    }
 
     fs::write(out_path, iso).map_err(|e| format!("Cannot write cidata seed ISO: {e}"))
+}
+
+#[cfg(test)]
+pub fn build_cidata_iso_for_template(
+    hostname: &str,
+    template: &str,
+    rosetta: bool,
+    out_path: &Path,
+) -> Result<(), String> {
+    let opts = CidataOptions {
+        rosetta,
+        ..CidataOptions::default()
+    };
+    build_cidata_iso_with_options(hostname, template, &opts, out_path)
+}
+
+#[cfg(test)]
+pub fn build_cidata_iso(hostname: &str, rosetta: bool, out_path: &Path) -> Result<(), String> {
+    build_cidata_iso_for_template(hostname, "debian-13", rosetta, out_path)
 }
 
 #[allow(dead_code)]
@@ -194,7 +555,11 @@ pub fn inspect_qcow2(path: &Path) -> Result<Option<Qcow2Header>, String> {
 }
 
 /// Creates or expands a sparse APFS raw disk image without zero-filling unused blocks.
+/// Enforces MAC-SL's 8–512 GiB bounds and strictly prevents shrinking.
 pub fn ensure_sparse_raw_disk(path: &Path, size_gib: u64) -> Result<(), String> {
+    if !(8..=512).contains(&size_gib) {
+        return Err("Disk size must be 8–512 GiB.".into());
+    }
     let target_bytes = size_gib
         .checked_mul(1024 * 1024 * 1024)
         .ok_or("Disk size overflow.")?;
@@ -226,11 +591,75 @@ pub struct NativeVmSpec<'a> {
     pub disk_gib: u32,
     pub rosetta: bool,
     pub nested: bool,
+    pub gui: bool,
+    pub network: &'a str,
+    pub dns: &'a str,
+    pub mounts: &'a [VzMount],
 }
 
-/// Prepares a native VZ VM directory (`~/.mac-sl/vz/<name>/`) with `config.json`, `seed.iso`,
-/// and a sparse `disk.raw` image.
+pub fn write_vz_config(
+    vm_dir: &Path,
+    spec: &NativeVmSpec<'_>,
+    mac_address: &str,
+) -> Result<(), String> {
+    let dns_list = parse_dns_list(spec.dns);
+    let dns_json = dns_list
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mounts_json = spec
+        .mounts
+        .iter()
+        .map(|m| {
+            format!(
+                "{{\"tag\": \"{}\", \"hostPath\": \"{}\", \"guestPath\": \"{}\", \"readOnly\": {}}}",
+                json_escape(&m.tag),
+                json_escape(&m.host_path),
+                json_escape(&m.guest_path),
+                m.read_only
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cfg = format!(
+        "{{\n\
+         \x20 \"name\": \"{}\",\n\
+         \x20 \"template\": \"{}\",\n\
+         \x20 \"cpus\": {},\n\
+         \x20 \"ramGiB\": {},\n\
+         \x20 \"diskGiB\": {},\n\
+         \x20 \"rosetta\": {},\n\
+         \x20 \"nested\": {},\n\
+         \x20 \"gui\": {},\n\
+         \x20 \"network\": \"{}\",\n\
+         \x20 \"macAddress\": \"{}\",\n\
+         \x20 \"dns\": [{dns_json}],\n\
+         \x20 \"mounts\": [{mounts_json}]\n\
+         }}\n",
+        json_escape(spec.name),
+        json_escape(spec.template),
+        spec.cpus,
+        spec.ram_gib,
+        spec.disk_gib,
+        spec.rosetta,
+        spec.nested,
+        spec.gui,
+        json_escape(spec.network),
+        json_escape(mac_address),
+    );
+    fs::write(vm_dir.join("config.json"), cfg).map_err(|e| e.to_string())
+}
+
+/// Prepares a native VZ VM directory (`~/.mac-sl/vz/<name>/`) with `config.json`, `mac-address`,
+/// `seed.iso`, and a sparse `disk.raw` image.
 pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), String> {
+    if spec.network != "internet" && spec.network != "private" {
+        return Err("Network mode must be 'internet' or 'private'.".into());
+    }
+    for m in spec.mounts {
+        validate_vz_mount(m)?;
+    }
     let vm_dir = vz_root.join(spec.name);
     if vm_dir.exists() {
         return Err("A native VZ machine already uses this name.".into());
@@ -241,26 +670,56 @@ pub fn init_native_vm(vz_root: &Path, spec: &NativeVmSpec<'_>) -> Result<(), Str
         .create(&vm_dir)
         .map_err(|e| e.to_string())?;
 
+    let ssh_pub = ensure_vz_ssh_key(&vm_dir, spec.name).ok();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = stage_guest_agent(&vm_dir, &dir.join("msl-guest"));
+        }
+    }
+    let opts = CidataOptions {
+        rosetta: spec.rosetta,
+        network: spec.network.to_string(),
+        dns_servers: parse_dns_list(spec.dns),
+        mounts: spec.mounts.to_vec(),
+        ssh_public_key: ssh_pub,
+        install_guest_agent: true,
+    };
     let seed_iso = vm_dir.join("seed.iso");
-    build_cidata_iso(spec.name, spec.rosetta, &seed_iso)?;
+    if let Err(e) = build_cidata_iso_with_options(spec.name, spec.template, &opts, &seed_iso) {
+        let _ = fs::remove_dir_all(&vm_dir);
+        return Err(e);
+    }
 
     let disk_raw = vm_dir.join("disk.raw");
-    ensure_sparse_raw_disk(&disk_raw, u64::from(spec.disk_gib))?;
+    if let Err(e) = ensure_sparse_raw_disk(&disk_raw, u64::from(spec.disk_gib)) {
+        let _ = fs::remove_dir_all(&vm_dir);
+        return Err(e);
+    }
 
-    let cfg = format!(
-        "{{\n\
-         \x20 \"name\": \"{}\",\n\
-         \x20 \"template\": \"{}\",\n\
-         \x20 \"cpus\": {},\n\
-         \x20 \"ramGiB\": {},\n\
-         \x20 \"diskGiB\": {},\n\
-         \x20 \"rosetta\": {},\n\
-         \x20 \"nested\": {}\n\
-         }}\n",
-        spec.name, spec.template, spec.cpus, spec.ram_gib, spec.disk_gib, spec.rosetta, spec.nested
-    );
-    fs::write(vm_dir.join("config.json"), cfg).map_err(|e| e.to_string())?;
+    let mac = generate_persistent_mac(spec.name);
+    let _ = fs::write(vm_dir.join("mac-address"), format!("{mac}\n"));
+    write_vz_config(&vm_dir, spec, &mac)?;
     Ok(())
+}
+
+pub fn parse_config_field_str(cfg_json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":");
+    for line in cfg_json.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(&needle) {
+            let val = rest.trim().trim_end_matches(',').trim();
+            if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                return Some(inner.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+pub fn has_saved_state(vz_root: &Path, name: &str) -> bool {
+    let p = vz_root.join(name).join("state.vzm");
+    p.is_file() && !p.is_symlink()
 }
 
 #[cfg(target_os = "macos")]
@@ -311,6 +770,64 @@ fn parse_config_disk_gib(cfg_json: &str) -> Option<u64> {
     None
 }
 
+/// Unpacks a cached QCOW2 image into a reusable golden `base.raw` once (atomic commit).
+pub fn ensure_golden_base_raw(image_path: &Path, base_raw_path: &Path) -> Result<u64, String> {
+    if base_raw_path.is_file() {
+        return fs::metadata(base_raw_path)
+            .map(|m| m.len())
+            .map_err(|e| e.to_string());
+    }
+    if !image_path.is_file() {
+        return Err("Source cloud image not found.".into());
+    }
+    if let Some(parent) = base_raw_path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| e.to_string())?;
+    }
+    let part = base_raw_path.with_extension("raw.part");
+    if let Err(e) = crate::qcow2::unpack_qcow2_to_raw(image_path, &part, None) {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    fs::rename(&part, base_raw_path).map_err(|e| format!("Cannot commit base image: {e}"))?;
+    fs::metadata(base_raw_path)
+        .map(|m| m.len())
+        .map_err(|e| e.to_string())
+}
+
+/// Clones a pre-unpacked golden `base.raw` into `vz_root/<name>/disk.raw` via APFS CoW
+/// (`clonefile(2)`) and grows it sparsely to the VM's configured `diskGiB`.
+#[cfg(test)]
+pub fn provision_vm_from_golden(
+    vz_root: &Path,
+    name: &str,
+    base_raw_path: &Path,
+) -> Result<u64, String> {
+    let vm_dir = vz_root.join(name);
+    let cfg_path = vm_dir.join("config.json");
+    if !vm_dir.is_dir() || vm_dir.is_symlink() || !cfg_path.is_file() {
+        return Err("Native VZ machine not found. Run `msl vz-init` first.".into());
+    }
+    if !base_raw_path.is_file() {
+        return Err("Golden base raw image not found.".into());
+    }
+    let disk_raw = vm_dir.join("disk.raw");
+    if disk_raw.exists() {
+        fs::remove_file(&disk_raw).map_err(|e| e.to_string())?;
+    }
+    clone_or_copy(base_raw_path, &disk_raw)?;
+    let cfg_text = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+    if let Some(gib) = parse_config_disk_gib(&cfg_text) {
+        ensure_sparse_raw_disk(&disk_raw, gib)?;
+    }
+    fs::metadata(&disk_raw)
+        .map(|m| m.len())
+        .map_err(|e| e.to_string())
+}
+
 /// Pools an unpacked golden base `.raw` image in `cache_root/vz-base/<sha256>.raw` and clones it
 /// instantly into `vz_root/<name>/disk.raw` using APFS Copy-on-Write (`clonefile(2)`).
 pub fn prepare_vm_disk_from_qcow2(
@@ -337,21 +854,8 @@ pub fn prepare_vm_disk_from_qcow2(
     }
     let hash = crate::sha256::hash_file(qcow2_path)
         .map_err(|e| format!("Failed to hash QCOW2 image: {e}"))?;
-    let base_dir = cache_root.join("vz-base");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base_dir)
-        .map_err(|e| e.to_string())?;
-    let base_raw = base_dir.join(format!("{hash}.raw"));
-    if !base_raw.is_file() {
-        let part = base_dir.join(format!("{hash}.raw.part"));
-        if let Err(e) = crate::qcow2::unpack_qcow2_to_raw(qcow2_path, &part, None) {
-            let _ = fs::remove_file(&part);
-            return Err(e);
-        }
-        fs::rename(&part, &base_raw).map_err(|e| format!("Cannot commit base image: {e}"))?;
-    }
+    let base_raw = cache_root.join("vz-base").join(format!("{hash}.raw"));
+    ensure_golden_base_raw(qcow2_path, &base_raw)?;
 
     let disk_raw = vm_dir.join("disk.raw");
     if disk_raw.exists() {
@@ -370,7 +874,7 @@ pub fn prepare_vm_disk_from_qcow2(
 
 /// Performs an instant 0-byte APFS Copy-on-Write clone on macOS, falling back to `fs::copy`
 /// only when the underlying filesystem does not support `clonefile(2)` (`ENOTSUP`).
-fn clone_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn clone_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -441,20 +945,100 @@ pub fn snapshot_native_vm(vz_root: &Path, src: &str, dst: &str) -> Result<(), St
             return Err(e.to_string());
         }
     };
-    let updated_cfg = cfg_text.replace(
+    let mut updated_cfg = cfg_text.replace(
         &format!("\"name\": \"{src}\""),
         &format!("\"name\": \"{dst}\""),
     );
+    let fresh_mac = generate_persistent_mac(&format!(
+        "{dst}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Some(old_mac) = parse_config_field_str(&cfg_text, "macAddress") {
+        updated_cfg = updated_cfg.replace(
+            &format!("\"macAddress\": \"{old_mac}\""),
+            &format!("\"macAddress\": \"{fresh_mac}\""),
+        );
+    }
+    let _ = fs::write(dst_dir.join("mac-address"), format!("{fresh_mac}\n"));
+    let _ = fs::remove_file(dst_dir.join("machine-id"));
     let rosetta = cfg_text.contains("\"rosetta\": true");
+    let template =
+        parse_config_field_str(&cfg_text, "template").unwrap_or_else(|| "debian-13".into());
+    let network = parse_config_field_str(&cfg_text, "network").unwrap_or_else(|| "internet".into());
     if let Err(e) = fs::write(dst_dir.join("config.json"), updated_cfg) {
         cleanup(&dst_dir);
         return Err(e.to_string());
     }
-    if let Err(e) = build_cidata_iso(dst, rosetta, &dst_dir.join("seed.iso")) {
+    let ssh_pub = ensure_vz_ssh_key(&dst_dir, dst).ok();
+    let rt_src = src_dir.join("runtime").join("msl-guest");
+    if rt_src.is_file() {
+        let _ = stage_guest_agent(&dst_dir, &rt_src);
+    }
+    let opts = CidataOptions {
+        rosetta,
+        network,
+        dns_servers: Vec::new(),
+        mounts: Vec::new(),
+        ssh_public_key: ssh_pub,
+        install_guest_agent: true,
+    };
+    if let Err(e) = build_cidata_iso_with_options(dst, &template, &opts, &dst_dir.join("seed.iso"))
+    {
         cleanup(&dst_dir);
         return Err(e);
     }
     Ok(())
+}
+
+/// Assigns a fresh MAC address, clears `machine-id`, updates `config.json`, and regenerates
+/// `seed.iso` for a restored or cloned native VZ VM directory.
+pub fn update_vz_config_identity(
+    vm_dir: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let cfg_path = vm_dir.join("config.json");
+    let cfg_text = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+    let mut updated_cfg = cfg_text.replace(
+        &format!("\"name\": \"{old_name}\""),
+        &format!("\"name\": \"{new_name}\""),
+    );
+    let fresh_mac = generate_persistent_mac(&format!(
+        "{new_name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Some(old_mac) = parse_config_field_str(&cfg_text, "macAddress") {
+        updated_cfg = updated_cfg.replace(
+            &format!("\"macAddress\": \"{old_mac}\""),
+            &format!("\"macAddress\": \"{fresh_mac}\""),
+        );
+    }
+    let _ = fs::write(vm_dir.join("mac-address"), format!("{fresh_mac}\n"));
+    let _ = fs::remove_file(vm_dir.join("machine-id"));
+    let rosetta = cfg_text.contains("\"rosetta\": true");
+    let template =
+        parse_config_field_str(&cfg_text, "template").unwrap_or_else(|| "debian-13".into());
+    let network = parse_config_field_str(&cfg_text, "network").unwrap_or_else(|| "internet".into());
+    fs::write(&cfg_path, updated_cfg).map_err(|e| e.to_string())?;
+    let ssh_pub = ensure_vz_ssh_key(vm_dir, new_name).ok();
+    let opts = CidataOptions {
+        rosetta,
+        network,
+        dns_servers: Vec::new(),
+        mounts: Vec::new(),
+        ssh_public_key: ssh_pub,
+        install_guest_agent: true,
+    };
+    build_cidata_iso_with_options(new_name, &template, &opts, &vm_dir.join("seed.iso"))?;
+    Ok(fresh_mac)
 }
 
 /// Bridges stdin/stdout directly to a running native `msl-vz` VirtioConsole Unix socket (zero SSH!).
@@ -531,9 +1115,25 @@ mod tests {
         // Verify cloud-init payloads present
         let text = String::from_utf8_lossy(&data);
         assert!(text.contains("local-hostname: lab-vz"));
+        assert!(text.contains("growpart:"));
+        assert!(text.contains("resize_rootfs: true"));
         assert!(text.contains("serial-getty@hvc0"));
         assert!(text.contains("mount, -t, virtiofs, rosetta"));
         let _ = fs::remove_file(&tmp);
+
+        // Verify OpenRC (Alpine) and Docker snippets
+        let alp = std::env::temp_dir().join(format!("macsl-iso-alp-{}.iso", std::process::id()));
+        build_cidata_iso_for_template("alp-vz", "alpine-3.25", false, &alp).unwrap();
+        let alp_text = String::from_utf8_lossy(&fs::read(&alp).unwrap()).into_owned();
+        assert!(alp_text.contains("/etc/inittab"));
+        assert!(alp_text.contains("hvc0::respawn:"));
+        let _ = fs::remove_file(&alp);
+
+        let dck = std::env::temp_dir().join(format!("macsl-iso-dck-{}.iso", std::process::id()));
+        build_cidata_iso_for_template("dck-vz", "docker", false, &dck).unwrap();
+        let dck_text = String::from_utf8_lossy(&fs::read(&dck).unwrap()).into_owned();
+        assert!(dck_text.contains("get.docker.com"));
+        let _ = fs::remove_file(&dck);
     }
 
     #[test]
@@ -555,8 +1155,10 @@ mod tests {
         assert_eq!(info.cluster_bits, 16);
         assert_eq!(info.virtual_size, 16 * 1024 * 1024 * 1024);
 
-        // Sparse raw disk creation + expansion + shrink guard
+        // Sparse raw disk creation + expansion + bounds/shrink guard
         let raw = tmp_dir.join("disk.raw");
+        assert!(ensure_sparse_raw_disk(&raw, 4).is_err());
+        assert!(ensure_sparse_raw_disk(&raw, 513).is_err());
         ensure_sparse_raw_disk(&raw, 16).unwrap();
         assert_eq!(fs::metadata(&raw).unwrap().len(), 16 * 1024 * 1024 * 1024);
         ensure_sparse_raw_disk(&raw, 24).unwrap();
@@ -578,6 +1180,10 @@ mod tests {
             disk_gib: 16,
             rosetta: true,
             nested: false,
+            gui: false,
+            network: "internet",
+            dns: "auto",
+            mounts: &[],
         };
         init_native_vm(&vz_root, &spec).unwrap();
         snapshot_native_vm(&vz_root, "base", "snap-1").unwrap();
@@ -626,6 +1232,10 @@ mod tests {
             disk_gib: 8,
             rosetta: false,
             nested: false,
+            gui: false,
+            network: "internet",
+            dns: "auto",
+            mounts: &[],
         };
         init_native_vm(&vz_root, &spec).unwrap();
         let final_len =
@@ -647,6 +1257,123 @@ mod tests {
             .unwrap();
         assert_eq!(&head, marker);
 
+        // Also verify direct golden base.raw provisioning helper
+        let direct_base = cache_root.join("images").join("direct-base.raw");
+        ensure_golden_base_raw(&qcow_path, &direct_base).unwrap();
+        let spec2 = NativeVmSpec {
+            name: "pooled-vm-2",
+            template: "debian-13",
+            cpus: 2,
+            ram_gib: 2,
+            disk_gib: 8,
+            rosetta: false,
+            nested: false,
+            gui: false,
+            network: "internet",
+            dns: "auto",
+            mounts: &[],
+        };
+        init_native_vm(&vz_root, &spec2).unwrap();
+        let len2 = provision_vm_from_golden(&vz_root, "pooled-vm-2", &direct_base).unwrap();
+        assert_eq!(len2, 8 * 1024 * 1024 * 1024);
+        let mut head2 = [0u8; 16];
+        File::open(vz_root.join("pooled-vm-2/disk.raw"))
+            .unwrap()
+            .read_exact(&mut head2)
+            .unwrap();
+        assert_eq!(&head2, marker);
+
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cidata_includes_virtiofs_ro_rw_dns_and_host_aliases() {
+        let tmp = std::env::temp_dir().join(format!("macsl-vz-p3-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let ro_dir = tmp.join("ro");
+        let rw_dir = tmp.join("rw");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::create_dir_all(&rw_dir).unwrap();
+
+        let opts = CidataOptions {
+            rosetta: false,
+            network: "internet".into(),
+            dns_servers: parse_dns_list("1.1.1.1,8.8.8.8"),
+            ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey macsl-dev".into()),
+            install_guest_agent: true,
+            mounts: vec![
+                VzMount {
+                    tag: "docs".into(),
+                    host_path: ro_dir.to_string_lossy().into_owned(),
+                    guest_path: "/mnt/docs".into(),
+                    read_only: true,
+                },
+                VzMount {
+                    tag: "project".into(),
+                    host_path: rw_dir.to_string_lossy().into_owned(),
+                    guest_path: "/mnt/project".into(),
+                    read_only: false,
+                },
+            ],
+        };
+        let iso = tmp.join("seed.iso");
+        build_cidata_iso_with_options("dev-vz", "debian-13", &opts, &iso).unwrap();
+        let text = String::from_utf8_lossy(&fs::read(&iso).unwrap()).into_owned();
+        assert!(text.contains("host.docker.internal"));
+        assert!(text.contains("host.macsl.internal"));
+        assert!(text.contains("ssh_authorized_keys:"));
+        assert!(text.contains("macsl-install-guest"));
+        assert!(text.contains("msl-guest"));
+        assert!(text.contains("DNS=1.1.1.1 8.8.8.8"));
+        assert!(text.contains("docs /mnt/docs virtiofs ro,nofail 0 0"));
+        assert!(text.contains("project /mnt/project virtiofs rw,nofail 0 0"));
+        assert!(text.contains("mount, -t, virtiofs, -o, 'ro', 'docs', '/mnt/docs'"));
+        assert!(text.contains("mount, -t, virtiofs, -o, 'rw', 'project', '/mnt/project'"));
+
+        // Reject forbidden system roots
+        assert!(validate_vz_mount(&VzMount {
+            tag: "bad".into(),
+            host_path: "/".into(),
+            guest_path: "/mnt/bad".into(),
+            read_only: true,
+        })
+        .is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn private_network_and_persistent_mac_in_config_and_clone() {
+        let vz_root = std::env::temp_dir().join(format!("macsl-vz-priv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&vz_root);
+        let spec = NativeVmSpec {
+            name: "airgap",
+            template: "debian-13",
+            cpus: 2,
+            ram_gib: 2,
+            disk_gib: 16,
+            rosetta: false,
+            nested: false,
+            gui: false,
+            network: "private",
+            dns: "auto",
+            mounts: &[],
+        };
+        init_native_vm(&vz_root, &spec).unwrap();
+        let cfg = fs::read_to_string(vz_root.join("airgap/config.json")).unwrap();
+        assert!(cfg.contains("\"network\": \"private\""));
+        let mac1 = parse_config_field_str(&cfg, "macAddress").unwrap();
+        assert!(mac1.starts_with("52:54:00:"));
+        assert!(!has_saved_state(&vz_root, "airgap"));
+        fs::write(vz_root.join("airgap/state.vzm"), b"state").unwrap();
+        assert!(has_saved_state(&vz_root, "airgap"));
+
+        snapshot_native_vm(&vz_root, "airgap", "airgap-clone").unwrap();
+        let cfg2 = fs::read_to_string(vz_root.join("airgap-clone/config.json")).unwrap();
+        let mac2 = parse_config_field_str(&cfg2, "macAddress").unwrap();
+        assert_ne!(mac1, mac2);
+        assert!(cfg2.contains("\"network\": \"private\""));
+
+        let _ = fs::remove_dir_all(&vz_root);
     }
 }

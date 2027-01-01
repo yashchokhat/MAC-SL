@@ -1,5 +1,6 @@
 .build/
 Engine/target/
+Guest/target/
 *.app/
 .DS_Store
 generated_images/
