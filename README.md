@@ -32,10 +32,11 @@
 
 - [Download & Install (macOS Apple Silicon)](#download--install-macos-apple-silicon)
 - [Overview & Design Philosophy](#overview--design-philosophy)
-- [MAC-SL vs WSL 2](#mac-sl-vs-wsl-2)
+- [Complete Technical Guide & Benchmarks (`docs/ARCHITECTURE_AND_GUIDE.md`)](docs/ARCHITECTURE_AND_GUIDE.md)
+- [MAC-SL vs WSL 2, Lima & Top Tools](#mac-sl-vs-wsl-2-lima--top-tools)
 - [Live App Screenshots](#live-app-screenshots)
 - [System Design & Architecture](#system-design--architecture)
-  - [3-Layer Process Boundary](#3-layer-process-boundary)
+  - [3-Layer Process Boundary](#3-layer-process-boundary-100-lima-free-native-stack)
   - [VM Lifecycle State Machine](#vm-lifecycle-state-machine)
   - [Private Desktop SSH Tunnel Sequence](#private-desktop-ssh-tunnel-sequence)
   - [In-App Sandbox & 248-Tool Execution Flow](#in-app-sandbox--248-tool-execution-flow)
@@ -43,13 +44,10 @@
   - [Performance Fast-Paths](#performance-fast-paths)
 - [Features](#features)
   - [Linux OS Catalog (19 Families · 55 Templates)](#linux-os-catalog-19-families--55-templates)
-  - [GUI + CLI Linux Desktops & Detach Mode](#gui--cli-linux-desktops--detach-mode)
-  - [DevOps Labs, CyberSec Lab & 248 Tools](#devops-labs-cybersec-lab--248-tools)
   - [VM Creation, Presets, Networking & Resource Editing](#vm-creation-presets-networking--resource-editing)
   - [Built-in 60 FPS Multi-Tab Terminal & Hardened OpenSSH](#built-in-60-fps-multi-tab-terminal--hardened-openssh)
-  - [macOS Top Menu Bar Companion & Live Telemetry](#macos-top-menu-bar-companion--live-telemetry)
-  - [12-Language Localization & Anodized Metallic UI](#12-language-localization--anodized-metallic-ui)
 - [Native Hypervisor Engine (`msl-vz`)](#native-hypervisor-engine-msl-vz)
+- [Tech Stack & Why Zero-Dependency Rust](#tech-stack--why-zero-dependency-rust)
 - [Agentic AI (beta testing)](#agentic-ai-beta-testing)
 - [On-Disk State & Storage Layout](#on-disk-state--storage-layout)
 - [CLI Reference (`msl`)](#cli-reference-msl)
@@ -105,22 +103,50 @@ Download the ready-to-install macOS Apple Silicon (ARM64) disk image directly fr
 
 ---
 
-## MAC-SL vs WSL 2
+## MAC-SL vs WSL 2, Lima & Top Tools
 
-| Feature | MAC-SL | WSL 2 |
+> **Deep dive:** For the complete mid-to-major feature catalog, full competitive matrix (vs WSL 2, Lima, OrbStack, UTM, Docker Desktop, Colima, SwiftVM/Tart), architecture diagrams, `AF_VSOCK` wire protocol, module-by-module implementation guide, and Rust deep dive, see **[`docs/ARCHITECTURE_AND_GUIDE.md`](docs/ARCHITECTURE_AND_GUIDE.md)**.
+
+### MAC-SL v0.6.0 vs WSL 2
+
+| Feature | MAC-SL v0.6.0 (Native VZ) | WSL 2 (Windows 11) |
 |---|---|---|
 | **Platform** | macOS · Apple Silicon (ARM64) | Windows 10 / 11 |
 | **VM Isolation** | Dedicated VM per Linux machine | Single shared lightweight VM |
-| **Hypervisor** | Apple `Virtualization.framework` (`vz`) | Microsoft Hyper-V |
-| **Resource Limits** | **Smart `Auto` mode** + editable per VM (CPU, RAM, disk, Rosetta, KVM) | Global `.wslconfig` file |
-| **Network Isolation** | Per-VM **Internet (NAT)** or **Private (Offline)** | Shared NAT / mirrored |
-| **Linux Catalog** | **55 verified ARM64 templates** across 19 families with brand icons | Microsoft Store distributions |
+| **Hypervisor** | Apple `Virtualization.framework` (`msl-vz`) | Microsoft Hyper-V |
+| **Warm Guest `exec` Latency** | **2.64 ms median · 3.29 ms p95** (`AF_VSOCK:5000`) | ~15–45 ms (`wsl.exe` relay) |
+| **Idle Hypervisor RAM** | **19.4 MiB** (`msl-vz` RSS) | ~200–500+ MiB (`vmmem`) |
+| **Checkpoints / Cloning** | **~7 ms** APFS `clonefile(2)` CoW | Export/import tarballs |
+| **Resource Limits** | **Smart `Auto` mode** + editable per VM + ballooning | Global `.wslconfig` file |
+| **Network Isolation** | Hardware blackhole **Private (Offline)** or **NAT** | Shared NAT / mirrored |
+| **Linux Catalog** | **55 verified ARM64 templates** (19 families) + custom images | Microsoft Store distributions |
 | **Desktop GUI** | **XFCE4, Ubuntu / GNOME & KDE Plasma** + Detach & Full Screen | WSLg |
-| **AI / LLM Lab** | **Ollama (35 models) & vLLM (17 models)** — VM-only setup, resumable progress bar & auto-run | Manual setup |
+| **AI / LLM Lab** | **Ollama (35 models) & vLLM (17 models)** — VM-only wizard | Manual setup |
 | **Built-In Labs & Tools** | **10 lab presets + 248 CLI tools** in opt-in `macsl-tools` sandbox | Manual setup |
 | **Terminal & SSH** | Built-in 60 FPS multi-tab VT100 + hardened OpenSSH | External terminal client |
 | **x86_64 Emulation** | Optional native Apple Rosetta (`--rosetta`) | N/A |
-| **Host Monitoring** | Native macOS Menu Bar Extra + XNU `proc_pidinfo` RSS RAM | External task manager |
+
+### MAC-SL v0.6.0 (Native VZ) vs Lima (v0.5.0 / External)
+
+| Metric | **MAC-SL v0.6.0 (Native VZ)** | **Lima (v0.5.0 / External)** |
+|---|---|---|
+| **Cached cold boot (`debian-13`)** | **3.85 s median · 4.25 s p95** (20/20 cycles) | ~12–20 s |
+| **Warm command `exec` (n=25)** | **2.64 ms median · 3.29 ms p95** (`AF_VSOCK`) | ~150–350 ms (`limactl` + SSH) |
+| **Hypervisor RSS** | **19.4 MiB** | ~120–220 MiB |
+| **Runtime payload** | **1.56 MB** (`msl` + `msl-guest` + `msl-vz`) | ~100 MB (`limactl` + guestagent) |
+| **DMG installer** | **10 MB** (**67% smaller**) | 30 MB |
+| **Disk provision / checkpoint** | **< 50 ms / ~7 ms** (APFS `clonefile(2)`) | Multi-second disk copy |
+| **External host deps** | **None (offline macOS 14.0+)** | Homebrew / external `limactl` |
+
+### MAC-SL vs Top Ecosystem Tools (Summary)
+
+| Tool | Key Gap MAC-SL Overcomes |
+|---|---|
+| **OrbStack** | Dual-licensed open source (`Apache-2.0 OR MIT`), hardware blackhole air-gap, built-in GUI/terminal/248-tool labs & AI wizard |
+| **UTM** | 12 MB app (no bundled QEMU), **19.4 MiB** runner RSS, `2.64 ms` `AF_VSOCK` agent, cloud-init automation & DevOps/Sec labs |
+| **Docker Desktop** | Zero Electron bloat, permissive OSS license, 55 full Linux distros + GUI desktops + K3s/AI labs |
+| **Colima** | Zero Homebrew/Lima dependencies, native SwiftUI workspace, 60 FPS terminal, private desktops & instant APFS checkpoints |
+| **SwiftVM / Tart** | Full-featured multi-lab GUI workspace, 248 CLI tools, Ollama/vLLM wizard, 12 languages & live VPN/DNS sync |
 
 ---
 
@@ -288,24 +314,25 @@ All **248 CyberSec & DevOps CLI tools** run inside MAC-SL's own opt-in ARM64 san
 
 ```mermaid
 flowchart LR
-    A["msl prefetch <name>"] --> B["Parse aarch64 URL & digest\nfrom lima.yaml"]
-    B --> C["HTTP HEAD/Range Probe\n(Content-Length & Accept-Ranges)"]
-    C --> D["4-Way Parallel Range Write\n(pwrite / write_all_at)"]
-    D --> E["Pure-Rust FIPS 180-4\nSHA-256 Verification"]
-    E -->|Match| F["Atomic Commit to Lima Cache\n~/Library/Caches/lima/download/"]
-    E -->|Mismatch| G["Delete .part & Abort Safely"]
+    A["msl prefetch / vz-fetch"] --> B["Resolve ARM64 URL & digest\nfrom Engine/src/catalog.rs"]
+    B --> C["Mirror Failover + HTTP Range\n(Resumable curl -C -)"]
+    C --> D["Pure-Rust FIPS 180-4\nSHA-256 / SHA-512 Check"]
+    D -->|Match| E["Cache in ~/.mac-sl/cache/images/\nUnpack QCOW2 -> golden base.raw"]
+    E --> F["Instant APFS clonefile(2)\n(< 50 ms per new VM)"]
+    D -->|Mismatch| G["Delete .part & Abort Safely"]
 ```
 
 ### Performance Fast-Paths
 
 The `msl` binary compiles with **zero external crates**, `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = true`:
 
-| Operation | Mechanism | Measured / Target Latency |
+| Operation | Mechanism | Measured Latency |
 |---|---|---|
-| **`msl list`** | Checks `ha.pid` / `vz.pid` (`kill(pid, 0)`) + `ssh.config` directly | **`< 1 ms`** (vs ~150–300 ms Go spawn) |
-| **`msl tty` / `shell`** | Direct `exec` of `/usr/bin/ssh -F ssh.config` (`-t` for PTY) | **`~40 ms`** (vs ~350 ms) |
+| **`msl list`** | Checks `vz.pid` / `ha.pid` (`kill(pid, 0)`) + `config.json` directly | **`< 1 ms`** |
+| **Warm guest `exec`** | Framed `AF_VSOCK:5000` to static 492 KB `msl-guest` | **`2.64 ms median · 3.29 ms p95`** |
+| **VM disk provision / checkpoint** | Direct macOS APFS `clonefile(2)` from golden `base.raw` | **`< 50 ms` / `~7 ms`** |
 | **`msl stats [name]`** | Direct macOS `proc_pidinfo(PROC_PIDTASKINFO)` syscall | Real-time RSS RAM, CPU ns, threads |
-| **`msl catalog`** | Static pre-serialized byte slice written to `StdoutLock` | **`120–160+ calls/s · ~4 ms median`** |
+| **Swift → Rust CLI bridge** | Static catalog + `DispatchQueue.global` off-pool dispatch | **`145.7–150.2 calls/s · ~3.0 ms median`** |
 | **`msl daemon`** | Persistent Unix-socket control daemon (`~/.mac-sl/msl.sock`) | Zero-spawn repeated status/catalog reads |
 
 ---
@@ -400,12 +427,27 @@ Monitor total **Live RSS RAM**, **Active vCPUs**, **Allocated RAM**, and **Memor
 
 ## Native Hypervisor Engine (`msl-vz`)
 
-Alongside the stable Lima backend, MAC-SL ships the native **Rust + Apple `Virtualization.framework`** runner foundation (`Hypervisor/msl-vz.swift` + `Engine/src/vz.rs` + `Engine/src/qcow2.rs`), documented in **[docs/VZ_HYPERVISOR_PLAN.md](docs/VZ_HYPERVISOR_PLAN.md)**:
+Since v0.6.0, **MAC-SL's default engine is 100% Lima-free**, powered by its own native **Rust + Apple `Virtualization.framework`** stack (`Hypervisor/msl-vz.swift` + `Engine/src/vz.rs` + `Engine/src/qcow2.rs` + `Guest/src/main.rs`), documented in **[`docs/ARCHITECTURE_AND_GUIDE.md`](docs/ARCHITECTURE_AND_GUIDE.md)** and **[`docs/VZ_HYPERVISOR_PLAN.md`](docs/VZ_HYPERVISOR_PLAN.md)**:
 
-- Pure-Rust **ISO 9660 `CIDATA`** seed generator (no `mkisofs` / `hdiutil`).
-- Pure-Rust **QCOW2 v2/v3 header parser & DEFLATE cluster unpacker**.
-- Instant sparse APFS `disk.raw` creation and `< 5 ms` **APFS `clonefile(2)` snapshots**.
-- ~200 KB entitled ARM64 runner with `VZEFIBootLoader`, `VZVirtioBalloon`, `VZVirtioSocket` (`vsock`), `hvc0` serial console, Rosetta, and graceful ACPI shutdown.
+- Pure-Rust **ISO 9660 `CIDATA`** seed generator (no `mkisofs` / `hdiutil`) with VirtioFS, DNS, shell, SSH keys, and first-boot packages.
+- Pure-Rust **QCOW2 v2/v3 header parser & RFC 1951 DEFLATE unpacker**.
+- Instant sparse APFS `disk.raw` creation, golden base pooling, and **~7 ms APFS `clonefile(2)` checkpoints**.
+- **217 KB** entitled ARM64 runner (`19.4 MiB` RSS) with `VZEFIBootLoader`, `VZVirtioBalloon`, `VZVirtioSocket` (`AF_VSOCK:5000`), `VZVirtioGraphics`, `VZVirtioSound`, `HostDNSProxy`, blackhole air-gap networking, Rosetta, pause/resume (`SIGUSR1`), and graceful ACPI stop.
+- Static **492 KB** `std`-only ARM64 Linux `msl-guest` agent running identically across glibc and musl distros with automatic SSH fallback.
+
+---
+
+## Tech Stack & Why Zero-Dependency Rust
+
+| Layer | Technology | Size |
+|---|---|---|
+| **Desktop App** | Swift 5 + SwiftUI + AppKit (`NSTextView`) + `WKWebView` (WMO, macOS 14.0+) | **3.5 MB** binary (**12 MB** `.app` / **10 MB** `.dmg`) |
+| **Host Engine** | Pure `std`-only Rust (0 external crates, fat LTO, `panic = "abort"`) | **850 KB** (`msl`) |
+| **Guest Agent** | Pure `std`-only Rust (`aarch64-unknown-linux-musl`, static via `rust-lld`) | **492 KB** (`msl-guest`) |
+| **Hypervisor Helper** | Swift + Apple `Virtualization.framework` + `SystemConfiguration` | **217 KB** (`msl-vz`) |
+| **Codebase** | 38 source/script files (**31,789 LOC**) · **0 crates · 0 npm · 0 Electron** | 100% offline-buildable |
+
+**Why Rust?** Zero transitive crates eliminate supply-chain risk and guarantee deterministic offline builds; fat LTO produces sub-megabyte binaries with `< 1 ms` CLI dispatch and `2.64 ms` `AF_VSOCK` guest execution; memory safety protects QCOW2/DEFLATE/ISO 9660/wire-protocol parsing; and direct FFI gives zero-overhead access to `proc_pidinfo`, APFS `clonefile(2)`, `AF_VSOCK`, and `openpty`. See **[`docs/ARCHITECTURE_AND_GUIDE.md`](docs/ARCHITECTURE_AND_GUIDE.md)** for the full deep dive.
 
 ---
 
@@ -423,11 +465,14 @@ Designed for pre-execution command explanation, distro-aware error diagnosis, an
 
 | Path | Contents |
 |---|---|
-| `~/.mac-sl/<name>.spec` | TSV profile (`<template>\t<cpu>\t<ram>\t<disk>\t<rosetta>\t<nested>\t<mount>\t<shell>\t<ssh_port>\t<dns>\t<gui>\t<gui_port>\t<desktop>\t<network>`) |
-| `~/.mac-sl/vms/<name>/` | Lima VM data, `lima.yaml`, growing disk, `ha.pid`, `vz.pid`, and `ssh.config` (`LIMA_HOME`) |
-| `~/.mac-sl/vz/<name>/` | Native `msl-vz` directory (`config.json`, sparse `disk.raw`, `seed.iso`, `efi-vars.fd`, `console.sock`) |
+| `~/.mac-sl/<name>.spec` | 15-field TSV profile (`template`, `cpu`, `ram`, `disk`, `rosetta`, `nested`, `mount`, `shell`, `ssh_port`, `dns`, `gui`, `gui_port`, `desktop`, `network`, optional `backend`: `vz` \| `lima`) |
+| `~/.mac-sl/engine.conf` | Optional default engine override (`vz` default since 0.6.0, or `lima`) |
+| `~/.mac-sl/vz/<name>/` | Native `msl-vz` directory (`config.json`, `mac-address`, `id_ed25519(.pub)`, `seed.iso`, `disk.raw`, `efi-vars.fd`, `agent.sock`, `console.sock`, `vz.pid`, `vz.log`, `runtime/msl-guest`) |
+| `~/.mac-sl/cache/images/<key>/` | Native ARM64 cloud image cache (`image.qcow2`, golden APFS CoW `base.raw`, `url.txt`, `digest.txt`) |
+| `~/.mac-sl/templates/<id>.json` | Optional custom ARM64 `.qcow2`/`.img` template definitions (e.g., Kali ARM64, NixOS ARM64) |
+| `~/.mac-sl/checkpoints/<name>/<id>/` | Local stopped-VM APFS `clonefile(2)` checkpoints and metadata |
+| `~/.mac-sl/vms/<name>/` | Legacy Lima VM directory (kept untouched by `msl migrate`, with `lima.spec.bak`) |
 | `~/.mac-sl/msl.sock` | Local Unix-domain control socket for the persistent `msl daemon` |
-| `~/Library/Caches/lima/download/by-url-sha256/` | Shared SHA-256-verified cloud image download cache |
 
 ---
 
@@ -467,10 +512,15 @@ msl="$PWD/MAC-SL.app/Contents/Resources/runtime/bin/msl"
 "$msl" shell [name] [command ...]                     # Direct SSH fast-path shell
 "$msl" ssh <host> <user> <port>                       # Hardened OpenSSH session in new PTY
 
-# Native Apple Virtualization.framework (msl-vz)
+# Native Apple Virtualization.framework (msl-vz — Default Engine)
 "$msl" vz-check                                       # Probe host VZ limits, Rosetta & nested KVM
-"$msl" vz-init <name> <template> <cpu> <ram> <disk> [rosetta nested]
-"$msl" vz-run <name> | vz-console <name> | vz-snapshot <old> <new>
+"$msl" vz-catalog                                     # List all 55 native ARM64 image manifest entries
+"$msl" vz-init <name> <template> <cpu> <ram> <disk> [rosetta nested [gui [network [dns [mount [path]]]]]]
+"$msl" vz-run <name> | vz-stop <name> | vz-resume <name> | vz-pause <name> | vz-reclaim <name>
+"$msl" vz-ping <name> | vz-exec <name> -- <cmd...> | vz-shell <name> [cmd...] | vz-ports <name>
+"$msl" vz-console <name> | vz-snapshot <old> <new>
+"$msl" engine-get | engine-set vz|lima                # Inspect or switch default backend
+"$msl" migrate <name>                                 # Non-destructive Lima -> Native VZ migration
 ```
 
 ---
@@ -528,7 +578,7 @@ cargo fmt --manifest-path Guest/Cargo.toml --check
 cargo clippy --manifest-path Engine/Cargo.toml --all-targets --locked -- -D warnings
 cargo clippy --manifest-path Guest/Cargo.toml --all-targets --locked -- -D warnings
 
-# 3. Run full isolated test suite (51 Engine + 3 Guest unit tests + daemon + VZ + PTY + SSH + Swift Smoke)
+# 3. Run full isolated test suite (52 Engine + 3 Guest unit tests + daemon + VZ + PTY + SSH + Swift Smoke)
 ./Tests/test.sh
 
 # 4. Run real-guest 4-archetype live matrix + 20 stop/start cycles (Apple Silicon)
@@ -547,7 +597,7 @@ open MAC-SL.app
 ### GitHub Actions CI (`.github/workflows/test.yml` & `catalog-check.yml`)
 
 Every push and pull request runs on `macos-26` with **zero Homebrew or Lima**:
-- **`macos-ci`** — `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, **51 Engine + 3 Guest unit tests**, Swift & entitled `msl-vz` compilation, **full Lima-free `./Scripts/build.sh`** (`LSMinimumSystemVersion == 14.0`, verifies zero `limactl` in bundle, strict `codesign`), **55-template parity check** (`msl catalog` == `msl vz-catalog` == `Distro.all`), SVG/README asset validation, and `./Tests/test.sh`.
+- **`macos-ci`** — `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, **52 Engine + 3 Guest unit tests**, Swift & entitled `msl-vz` compilation, **full Lima-free `./Scripts/build.sh`** (`LSMinimumSystemVersion == 14.0`, verifies zero `limactl` in bundle, strict `codesign`), **55-template parity check** (`msl catalog` == `msl vz-catalog` == `Distro.all`), SVG/README asset validation, and `./Tests/test.sh`.
 - **`live-vm`** (manual dispatch) — runs `./Tests/live-vm.sh` against real Apple Silicon VZ hardware (skips cleanly if VZ is unavailable).
 - **`catalog-check.yml`** (weekly Monday 06:00 UTC + manual) — verifies HTTP reachability, mirrors, and SHA-256/SHA-512 digest validity across all **55** ARM64 cloud image entries.
 
